@@ -154,7 +154,7 @@ jobs:
           }
           $bvBin = Join-Path $bvHome "bin"
           "$bvBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          git clone --depth 1 https://github.com/synopse/mORMot2.git "$env:RUNNER_TEMP\mormot2"
+          git clone --depth 1 --branch 2.4-stable https://github.com/synopse/mORMot2.git "$env:RUNNER_TEMP\mormot2"
           New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\mormot2\static" -Force | Out-Null
           $mStatic = Join-Path $env:RUNNER_TEMP "mormot2static.tgz"
           Invoke-WebRequest -Uri "https://github.com/synopse/mORMot2/releases/latest/download/mormot2static.tgz" -OutFile $mStatic -Headers $apiHeaders
@@ -170,7 +170,7 @@ jobs:
           fi
           chmod +x "$HOME/.blaisevue"/vendor/pas2js/pas2js-*/bin/* 2>/dev/null || true
           echo "$HOME/.blaisevue/bin" >> "$GITHUB_PATH"
-          git clone --depth 1 https://github.com/synopse/mORMot2.git "$RUNNER_TEMP/mormot2"
+          git clone --depth 1 --branch 2.4-stable https://github.com/synopse/mORMot2.git "$RUNNER_TEMP/mormot2"
           mkdir -p "$RUNNER_TEMP/mormot2/static"
           curl -fsSL -o "$RUNNER_TEMP/mormot2static.tgz" "https://github.com/synopse/mORMot2/releases/latest/download/mormot2static.tgz"
           tar -xzf "$RUNNER_TEMP/mormot2static.tgz" -C "$RUNNER_TEMP/mormot2/static"
