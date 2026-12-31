@@ -7,8 +7,9 @@ program bvnb;
   =====================================================================
    Commands:
      bvnb doctor                  Diagnoses environment (Git, FPC, Lazarus, bv, Python, NumPy, Pandas, Sklearn)
-     bvnb self-update [--check]   Syncs & recompiles BlaiseNotebook directly from GitHub via Git (--force supported)
-     bvnb channel [use <name>]    Inspects or switches repository channel (main | develop)
+     bvnb self-update [--check]   Updates via GitHub Release or origin/main (--nightly, --from-source, --force)
+     bvnb channel [stable|nightly] Views or switches the active release channel (~/.blaisenotebook/config.json)
+     bvnb --version               Displays the CLI version and active release channel
      bvnb rollback                Restores previous working CLI binary from persistent backup
      bvnb pkg <list|search|...>   Manages official and community packages / tools
      bvnb build                   Compiles frontend SPA (bv run build) and native mORMot 2 server (bv mormot build)
@@ -20,10 +21,146 @@ program bvnb;
 {$mode objfpc}{$H+}
 
 uses
-  SysUtils, Classes, Process, StrUtils, Sockets;
+  SysUtils, Classes, Process, StrUtils, Sockets, fpjson, jsonparser;
 
 const
   BVNB_VERSION = '1.0.0';
+
+function GetUserConfigDir: string;
+var
+  HomeDir: string;
+begin
+  {$IFDEF WINDOWS}
+  HomeDir := GetEnvironmentVariable('USERPROFILE');
+  if HomeDir = '' then
+    HomeDir := GetEnvironmentVariable('HOMEDRIVE') + GetEnvironmentVariable('HOMEPATH');
+  {$ELSE}
+  HomeDir := GetEnvironmentVariable('HOME');
+  {$ENDIF}
+  if HomeDir = '' then
+    HomeDir := GetCurrentDir;
+  Result := ExcludeTrailingPathDelimiter(HomeDir) + DirectorySeparator + '.blaisenotebook';
+end;
+
+function GetConfigFilePath: string;
+begin
+  Result := GetUserConfigDir + DirectorySeparator + 'config.json';
+end;
+
+function NormalizeChannelName(const RawChannel: string): string;
+var
+  LowCh: string;
+begin
+  LowCh := LowerCase(Trim(RawChannel));
+  if (LowCh = 'stable') or (LowCh = 'main') then
+    Result := 'stable'
+  else if (LowCh = 'nightly') or (LowCh = 'develop') or (LowCh = 'dev') then
+    Result := 'nightly'
+  else
+    Result := '';
+end;
+
+function GetConfiguredChannel: string;
+var
+  CfgPath: string;
+  SL: TStringList;
+  Data: TJSONData;
+  Obj: TJSONObject;
+  RawCh: string;
+begin
+  Result := 'stable';
+  CfgPath := GetConfigFilePath;
+  if not FileExists(CfgPath) then Exit;
+  SL := TStringList.Create;
+  try
+    try
+      SL.LoadFromFile(CfgPath);
+      Data := GetJSON(SL.Text);
+      try
+        if Data is TJSONObject then
+        begin
+          Obj := TJSONObject(Data);
+          RawCh := NormalizeChannelName(Obj.Get('channel', 'stable'));
+          if RawCh <> '' then
+            Result := RawCh;
+        end;
+      finally
+        Data.Free;
+      end;
+    except
+      Result := 'stable';
+    end;
+  finally
+    SL.Free;
+  end;
+end;
+
+function SetConfiguredChannel(const NewChannel: string; out ErrorMsg: string): Boolean;
+var
+  NormCh, CfgDir, CfgPath: string;
+  SL: TStringList;
+  Data: TJSONData;
+  Obj: TJSONObject;
+begin
+  Result := False;
+  ErrorMsg := '';
+  NormCh := NormalizeChannelName(NewChannel);
+  if NormCh = '' then
+  begin
+    ErrorMsg := 'Invalid channel "' + NewChannel + '". Choose "stable" or "nightly".';
+    Exit;
+  end;
+
+  CfgDir := GetUserConfigDir;
+  CfgPath := GetConfigFilePath;
+  try
+    if not DirectoryExists(CfgDir) then
+      ForceDirectories(CfgDir);
+
+    Obj := nil;
+    if FileExists(CfgPath) then
+    begin
+      SL := TStringList.Create;
+      try
+        try
+          SL.LoadFromFile(CfgPath);
+          Data := GetJSON(SL.Text);
+          if Data is TJSONObject then
+            Obj := TJSONObject(Data)
+          else
+            Data.Free;
+        except
+          Obj := nil;
+        end;
+      finally
+        SL.Free;
+      end;
+    end;
+
+    if Obj = nil then
+      Obj := TJSONObject.Create;
+    try
+      if Obj.IndexOfName('channel') >= 0 then
+        Obj.Strings['channel'] := NormCh
+      else
+        Obj.Add('channel', NormCh);
+
+      SL := TStringList.Create;
+      try
+        SL.Text := Obj.FormatJSON;
+        SL.SaveToFile(CfgPath);
+      finally
+        SL.Free;
+      end;
+      Result := True;
+    finally
+      Obj.Free;
+    end;
+  except
+    on E: Exception do
+      ErrorMsg := E.Message;
+  end;
+end;
 
 function ExecCmdCapture(const CmdLine: string; out OutText: string): Boolean;
 var
@@ -38,15 +175,33 @@ begin
   OutText := Trim(OutStr);
 end;
 
-function ExecCmdInteractive(const CmdLine, WorkDir: string): Integer;
+function ExecCmdInteractiveWithEnv(const CmdLine, WorkDir, ExtraKey, ExtraVal: string): Integer;
 var
   Proc: TProcess;
+  i, EnvCount: Integer;
+  Entry, Prefix: string;
 begin
   Result := -1;
   Proc := TProcess.Create(nil);
   try
     if WorkDir <> '' then
       Proc.CurrentDirectory := WorkDir;
+    if ExtraKey <> '' then
+    begin
+      Prefix := ExtraKey + '=';
+      EnvCount := GetEnvironmentVariableCount;
+      for i := 1 to EnvCount do
+      begin
+        Entry := GetEnvironmentString(i);
+        {$IFDEF WINDOWS}
+        if SameText(Copy(Entry, 1, Length(Prefix)), Prefix) then Continue;
+        {$ELSE}
+        if Copy(Entry, 1, Length(Prefix)) = Prefix then Continue;
+        {$ENDIF}
+        Proc.Environment.Add(Entry);
+      end;
+      Proc.Environment.Add(Prefix + ExtraVal);
+    end;
     {$IFDEF WINDOWS}
     Proc.Executable := 'cmd.exe';
     Proc.Parameters.Add('/c');
@@ -62,6 +217,11 @@ begin
   finally
     Proc.Free;
   end;
+end;
+
+function ExecCmdInteractive(const CmdLine, WorkDir: string): Integer;
+begin
+  Result := ExecCmdInteractiveWithEnv(CmdLine, WorkDir, '', '');
 end;
 
 function GetRepoRoot: string;
@@ -87,6 +247,147 @@ begin
     Exit(ParentDir);
 
   Result := ParentDir;
+end;
+
+procedure CleanupStaleOldBinary;
+{$IFDEF WINDOWS}
+var
+  BinDir, Old1, Old2: string;
+begin
+  BinDir := GetRepoRoot + DirectorySeparator + 'bin';
+  Old1 := BinDir + DirectorySeparator + 'bvnb.old.exe';
+  Old2 := BinDir + DirectorySeparator + 'bvnb_old.exe';
+  try
+    if FileExists(Old1) then DeleteFile(Old1);
+  except
+  end;
+  try
+    if FileExists(Old2) then DeleteFile(Old2);
+  except
+  end;
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+function GetUpgradeRepo: string;
+begin
+  Result := Trim(GetEnvironmentVariable('BLAISENOTEBOOK_UPGRADE_REPO'));
+  if Result = '' then
+    Result := 'affonsoelias/BlaiseNotebook';
+end;
+
+function FetchLatestReleaseTag(const Repo: string; Nightly: Boolean; out TagName, ErrorMsg: string): Boolean;
+var
+  Url, Cmd, JsonOut: string;
+  Data: TJSONData;
+  Obj, ItemObj: TJSONObject;
+  Arr: TJSONArray;
+  i: Integer;
+  CandTag: string;
+begin
+  Result := False;
+  TagName := '';
+  ErrorMsg := '';
+
+  if Nightly then
+    Url := 'https://api.github.com/repos/' + Repo + '/releases?per_page=15'
+  else
+    Url := 'https://api.github.com/repos/' + Repo + '/releases/latest';
+
+  Cmd := 'curl -fsSL -H "User-Agent: BlaiseNotebook-CLI" -H "Accept: application/vnd.github.v3+json" "' + Url + '"';
+  if (not ExecCmdCapture(Cmd, JsonOut)) or (Trim(JsonOut) = '') then
+  begin
+    ErrorMsg := 'No published GitHub Releases found yet for ' + Repo + ' (or network unavailable).';
+    Exit;
+  end;
+
+  try
+    Data := GetJSON(JsonOut);
+    try
+      if Data is TJSONObject then
+      begin
+        Obj := TJSONObject(Data);
+        TagName := Trim(Obj.Get('tag_name', ''));
+        if TagName <> '' then
+          Exit(True);
+        ErrorMsg := 'Release metadata for ' + Repo + ' did not contain a tag_name.';
+      end
+      else if Data is TJSONArray then
+      begin
+        Arr := TJSONArray(Data);
+        if Arr.Count = 0 then
+        begin
+          ErrorMsg := 'No published GitHub Releases found yet for ' + Repo + '.';
+          Exit;
+        end;
+        // Prefer first prerelease or *nightly* tag
+        for i := 0 to Arr.Count - 1 do
+        begin
+          if Arr.Items[i] is TJSONObject then
+          begin
+            ItemObj := TJSONObject(Arr.Items[i]);
+            CandTag := Trim(ItemObj.Get('tag_name', ''));
+            if ItemObj.Get('prerelease', False) or (Pos('nightly', LowerCase(CandTag)) > 0) then
+            begin
+              TagName := CandTag;
+              Exit(TagName <> '');
+            end;
+          end;
+        end;
+        // Fallback to first release
+        if Arr.Items[0] is TJSONObject then
+        begin
+          TagName := Trim(TJSONObject(Arr.Items[0]).Get('tag_name', ''));
+          Result := (TagName <> '');
+        end;
+        if not Result then
+          ErrorMsg := 'No compatible release tag found for ' + Repo + '.';
+      end
+      else
+        ErrorMsg := 'Unexpected response format from GitHub Releases API.';
+    finally
+      Data.Free;
+    end;
+  except
+    on E: Exception do
+      ErrorMsg := 'Failed to parse GitHub Releases response: ' + E.Message;
+  end;
+end;
+
+function GetCliVersion: string;
+var
+  EnvVer, VerFile: string;
+  SL: TStringList;
+begin
+  EnvVer := Trim(GetEnvironmentVariable('BVNB_BUILD_VERSION'));
+  if EnvVer <> '' then
+  begin
+    if (Length(EnvVer) > 0) and (UpCase(EnvVer[1]) = 'V') then
+      Delete(EnvVer, 1, 1);
+    Exit(EnvVer);
+  end;
+
+  VerFile := GetRepoRoot + DirectorySeparator + 'VERSION';
+  if FileExists(VerFile) then
+  begin
+    SL := TStringList.Create;
+    try
+      try
+        SL.LoadFromFile(VerFile);
+        Result := Trim(SL.Text);
+        if (Length(Result) > 0) and (UpCase(Result[1]) = 'V') then
+          Delete(Result, 1, 1);
+        if Result <> '' then Exit;
+      except
+      end;
+    finally
+      SL.Free;
+    end;
+  end;
+
+  Result := BVNB_VERSION;
 end;
 
 function FindFPCExecutable(out FpcExe, FpcVer, SourceDesc: string): Boolean;
@@ -328,6 +629,73 @@ begin
   end;
 end;
 
+function FindDelSafeExecutable(out DsExe, DsVer, SourceDesc: string): Boolean;
+var
+  EnvDs, ExeName, FoundPath, SiblingDs, OutStr, Line: string;
+  SL: TStringList;
+  i, p: Integer;
+begin
+  DsExe := '';
+  DsVer := '';
+  SourceDesc := '';
+  Result := False;
+  ExeName := {$IFDEF WINDOWS}'delsafec.exe'{$ELSE}'delsafec'{$ENDIF};
+
+  EnvDs := Trim(GetEnvironmentVariable('BLAISE_DELSAFE_EXE'));
+  if (EnvDs <> '') and FileExists(EnvDs) then
+  begin
+    DsExe := EnvDs;
+    SourceDesc := 'BLAISE_DELSAFE_EXE (' + EnvDs + ')';
+    Result := True;
+  end;
+
+  if not Result then
+  begin
+    FoundPath := ExeSearch(ExeName, GetEnvironmentVariable('PATH'));
+    if (FoundPath <> '') and FileExists(FoundPath) then
+    begin
+      DsExe := FoundPath;
+      SourceDesc := 'system PATH (' + FoundPath + ')';
+      Result := True;
+    end;
+  end;
+
+  if not Result then
+  begin
+    SiblingDs := ExpandFileName(GetRepoRoot + DirectorySeparator + '..' + DirectorySeparator + 'DelSafe' + DirectorySeparator + 'bin' + DirectorySeparator + ExeName);
+    if FileExists(SiblingDs) then
+    begin
+      DsExe := SiblingDs;
+      SourceDesc := SiblingDs;
+      Result := True;
+    end;
+  end;
+
+  if Result then
+  begin
+    DsVer := 'detected';
+    if ExecCmdCapture('"' + DsExe + '" --help', OutStr) and (OutStr <> '') then
+    begin
+      SL := TStringList.Create;
+      try
+        SL.Text := OutStr;
+        for i := 0 to SL.Count - 1 do
+        begin
+          Line := Trim(SL[i]);
+          p := Pos('Version ', Line);
+          if p > 0 then
+          begin
+            DsVer := 'v' + Trim(Copy(Line, p + 8, MaxInt));
+            Break;
+          end;
+        end;
+      finally
+        SL.Free;
+      end;
+    end;
+  end;
+end;
+
 function CheckPythonModule(const PyExe, ModName: string; out ModVer: string): Boolean;
 var
   OutStr: string;
@@ -349,14 +717,18 @@ end;
 procedure CmdDoctor;
 var
   RepoDir, OSName, GitVer, FpcExe, FpcVer, FpcSource, BvExe, BvDesc: string;
+  DsExe, DsVer, DsSource: string;
   PyExe, PyVer, PySource, ModVer, BranchName, ShortHash, RemoteUrl: string;
   DaemonScript, PackagesDir, ServerBin: string;
-  HasGit, HasFpc, HasBv, HasPy, HasLazarus: Boolean;
+  HasGit, HasFpc, HasBv, HasDelSafe, HasPy, HasLazarus: Boolean;
   HasNumpy, HasPandas, HasSklearn: Boolean;
-  AllHealthy: Boolean;
+  AllHealthy, IsStandalone, HasPrebuiltServer: Boolean;
 begin
   RepoDir := GetRepoRoot;
   AllHealthy := True;
+  ServerBin := RepoDir + DirectorySeparator + 'frontend' + DirectorySeparator + 'server' + DirectorySeparator + 'bin' + DirectorySeparator + {$IFDEF WINDOWS}'server.exe'{$ELSE}'server'{$ENDIF};
+  IsStandalone := not DirectoryExists(RepoDir + DirectorySeparator + '.git');
+  HasPrebuiltServer := FileExists(ServerBin);
 
   {$IFDEF WINDOWS}
   OSName := 'Windows (x86_64)';
@@ -380,14 +752,15 @@ begin
 
   WriteLn('');
   WriteLn('======================================================================');
-  WriteLn('  BlaiseNotebook Doctor - Scientific Environment Diagnostics (v' + BVNB_VERSION + ')');
+  WriteLn('  BlaiseNotebook Doctor - Scientific Environment Diagnostics (v' + GetCliVersion + ')');
   WriteLn('======================================================================');
   WriteLn('  Operating System:     ', OSName);
   WriteLn('  Project Directory:    ', RepoDir);
+  WriteLn('  Release Channel:      ', GetConfiguredChannel, ' (', GetConfigFilePath, ')');
   if ShortHash <> '' then
-    WriteLn('  Git Channel:          ', BranchName, ' (Commit: ', ShortHash, ')')
+    WriteLn('  Git Branch:           ', BranchName, ' (Commit: ', ShortHash, ')')
   else
-    WriteLn('  Git Channel:          Standalone installation');
+    WriteLn('  Install Mode:         Standalone release installation');
   if RemoteUrl <> '' then
     WriteLn('  Remote Origin:        ', RemoteUrl);
   WriteLn('');
@@ -398,6 +771,8 @@ begin
   HasGit := ExecCmdCapture('git --version', GitVer) and (Pos('git version', GitVer) > 0);
   if HasGit then
     WriteLn('  [v] Git CLI:              ', GitVer, ' detected in PATH')
+  else if IsStandalone and HasPrebuiltServer then
+    WriteLn('  [!] Git CLI:              Not detected (Optional in standalone release)')
   else
   begin
     AllHealthy := False;
@@ -428,12 +803,20 @@ begin
   HasBv := FindBvExecutable(BvExe, BvDesc);
   if HasBv then
     WriteLn('  [v] BlaiseVue CLI (bv):   Verified at ', BvDesc)
+  else if IsStandalone and HasPrebuiltServer then
+    WriteLn('  [!] BlaiseVue CLI (bv):   Not found (Optional in standalone release - server is prebuilt)')
   else
   begin
     AllHealthy := False;
     WriteLn('  [X] BlaiseVue CLI (bv):   Not detected in PATH!');
     WriteLn('      -> Required to transpile .bv components and build mORMot server.');
   end;
+
+  HasDelSafe := FindDelSafeExecutable(DsExe, DsVer, DsSource);
+  if HasDelSafe then
+    WriteLn('  [v] DelSafe Compiler:     ', DsVer, ' (', DsSource, ') [Optional - FPC backend]')
+  else
+    WriteLn('  [!] DelSafe Compiler:     Not found (Optional - set BLAISE_DELSAFE_EXE or add delsafec to PATH)');
 
   WriteLn('');
   WriteLn('[2] Scientific & AI Runtime (Python Bridge):');
@@ -642,30 +1025,580 @@ end;
 
 function FindLocalEcosystemRepo: string;
 var
-  Candidate: string;
+  Candidate, EnvEco: string;
+
+  function IsEcoRoot(const ADir: string): Boolean;
+  begin
+    Result := (ADir <> '') and DirectoryExists(ADir) and
+              (FileExists(ADir + DirectorySeparator + 'registry' + DirectorySeparator + 'index.json') or
+               FileExists(ADir + DirectorySeparator + 'ecosystem.json'));
+  end;
+
 begin
   Result := '';
+  // 0. Explicit environment variable override
+  EnvEco := ExcludeTrailingPathDelimiter(Trim(GetEnvironmentVariable('BLAISE_ECOSYSTEM_DIR')));
+  if IsEcoRoot(EnvEco) then
+    Exit(EnvEco);
+
   // 1. Sibling directory to BlaiseNotebook repo (works across Windows, Linux, macOS)
   Candidate := ExpandFileName(GetRepoRoot + DirectorySeparator + '..' + DirectorySeparator + 'blaiseNotebook-ecosystem');
-  if DirectoryExists(Candidate) and FileExists(Candidate + DirectorySeparator + 'ecosystem.json') then
+  if IsEcoRoot(Candidate) then
     Exit(Candidate);
 
   // 2. User's Documents/blaiseNotebook-ecosystem directory (cross-platform via GetUserDir)
   Candidate := ExcludeTrailingPathDelimiter(GetUserDir) + DirectorySeparator + 'Documents' + DirectorySeparator + 'blaiseNotebook-ecosystem';
-  if DirectoryExists(Candidate) and FileExists(Candidate + DirectorySeparator + 'ecosystem.json') then
+  if IsEcoRoot(Candidate) then
     Exit(Candidate);
 
   // 3. User home directory ~/blaiseNotebook-ecosystem
   Candidate := ExcludeTrailingPathDelimiter(GetUserDir) + DirectorySeparator + 'blaiseNotebook-ecosystem';
-  if DirectoryExists(Candidate) and FileExists(Candidate + DirectorySeparator + 'ecosystem.json') then
+  if IsEcoRoot(Candidate) then
     Exit(Candidate);
+end;
 
-  // 4. Windows default dev environment fallback
-  {$IFDEF WINDOWS}
-  Candidate := 'C:' + DirectorySeparator + 'Users' + DirectorySeparator + 'Pichau' + DirectorySeparator + 'Documents' + DirectorySeparator + 'blaiseNotebook-ecosystem';
-  if DirectoryExists(Candidate) and FileExists(Candidate + DirectorySeparator + 'ecosystem.json') then
-    Exit(Candidate);
-  {$ENDIF}
+// =====================================================================
+//  PURE-PASCAL SHA-256, REGISTRY INDEX v1.0 & bvnb.lock HELPERS
+// =====================================================================
+
+const
+  SHA256_K: array[0..63] of Cardinal = (
+    $428a2f98, $71374491, $b5c0fbcf, $e9b5dba5, $3956c25b, $59f111f1, $923f82a4, $ab1c5ed5,
+    $d807aa98, $12835b01, $243185be, $550c7dc3, $72be5d74, $80deb1fe, $9bdc06a7, $c19bf174,
+    $e49b69c1, $efbe4786, $0fc19dc6, $240ca1cc, $2de92c6f, $4a7484aa, $5cb0a9dc, $76f988da,
+    $983e5152, $a831c66d, $b00327c8, $bf597fc7, $c6e00bf3, $d5a79147, $06ca6351, $14292967,
+    $27b70a85, $2e1b2138, $4d2c6dfc, $53380d13, $650a7354, $766a0abb, $81c2c92e, $92722c85,
+    $a2bfe8a1, $a81a664b, $c24b8b70, $c76c51a3, $d192e819, $d6990624, $f40e3585, $106aa070,
+    $19a4c116, $1e376c08, $2748774c, $34b0bcb5, $391c0cb3, $4ed8aa4a, $5b9cca4f, $682e6ff3,
+    $748f82ee, $78a5636f, $84c87814, $8cc70208, $90befffa, $a4506ceb, $bef9a3f7, $c67178f2
+  );
+
+type
+  TSHA256Ctx = record
+    State: array[0..7] of Cardinal;
+    Count: QWord;
+    Buf: array[0..63] of Byte;
+  end;
+
+function ShaROR(X: Cardinal; N: Byte): Cardinal; inline;
+begin
+  Result := (X shr N) or (X shl (32 - N));
+end;
+
+procedure Sha256Init(var Ctx: TSHA256Ctx);
+begin
+  Ctx.State[0] := $6a09e667; Ctx.State[1] := $bb67ae85;
+  Ctx.State[2] := $3c6ef372; Ctx.State[3] := $a54ff53a;
+  Ctx.State[4] := $510e527f; Ctx.State[5] := $9b05688c;
+  Ctx.State[6] := $1f83d9ab; Ctx.State[7] := $5be0cd19;
+  Ctx.Count := 0;
+  FillChar(Ctx.Buf, SizeOf(Ctx.Buf), 0);
+end;
+
+procedure Sha256Block(var Ctx: TSHA256Ctx; const Block: array of Byte; Offset: Integer);
+var
+  W: array[0..63] of Cardinal;
+  A, B, C, D, E, F, G, H, S0, S1, Maj, Ch, T1, T2: Cardinal;
+  i: Integer;
+begin
+  for i := 0 to 15 do
+    W[i] := (Cardinal(Block[Offset + i * 4]) shl 24) or
+            (Cardinal(Block[Offset + i * 4 + 1]) shl 16) or
+            (Cardinal(Block[Offset + i * 4 + 2]) shl 8) or
+            Cardinal(Block[Offset + i * 4 + 3]);
+  for i := 16 to 63 do
+  begin
+    S0 := ShaROR(W[i - 15], 7) xor ShaROR(W[i - 15], 18) xor (W[i - 15] shr 3);
+    S1 := ShaROR(W[i - 2], 17) xor ShaROR(W[i - 2], 19) xor (W[i - 2] shr 10);
+    W[i] := W[i - 16] + S0 + W[i - 7] + S1;
+  end;
+  A := Ctx.State[0]; B := Ctx.State[1]; C := Ctx.State[2]; D := Ctx.State[3];
+  E := Ctx.State[4]; F := Ctx.State[5]; G := Ctx.State[6]; H := Ctx.State[7];
+  for i := 0 to 63 do
+  begin
+    S1 := ShaROR(E, 6) xor ShaROR(E, 11) xor ShaROR(E, 25);
+    Ch := (E and F) xor ((not E) and G);
+    T1 := H + S1 + Ch + SHA256_K[i] + W[i];
+    S0 := ShaROR(A, 2) xor ShaROR(A, 13) xor ShaROR(A, 22);
+    Maj := (A and B) xor (A and C) xor (B and C);
+    T2 := S0 + Maj;
+    H := G; G := F; F := E; E := D + T1;
+    D := C; C := B; B := A; A := T1 + T2;
+  end;
+  Inc(Ctx.State[0], A); Inc(Ctx.State[1], B); Inc(Ctx.State[2], C); Inc(Ctx.State[3], D);
+  Inc(Ctx.State[4], E); Inc(Ctx.State[5], F); Inc(Ctx.State[6], G); Inc(Ctx.State[7], H);
+end;
+
+procedure Sha256Update(var Ctx: TSHA256Ctx; const Data; Len: SizeInt);
+var
+  P: PByte;
+  BufIdx, i: SizeInt;
+begin
+  P := @Data;
+  BufIdx := Ctx.Count mod 64;
+  Inc(Ctx.Count, Len);
+  for i := 0 to Len - 1 do
+  begin
+    Ctx.Buf[BufIdx] := P[i];
+    Inc(BufIdx);
+    if BufIdx = 64 then
+    begin
+      Sha256Block(Ctx, Ctx.Buf, 0);
+      BufIdx := 0;
+    end;
+  end;
+end;
+
+function Sha256FinalHex(var Ctx: TSHA256Ctx): string;
+var
+  BitLen: QWord;
+  BufIdx: Integer;
+  PadByte: Byte;
+  LenBytes: array[0..7] of Byte;
+  i: Integer;
+begin
+  BitLen := Ctx.Count * 8;
+  BufIdx := Ctx.Count mod 64;
+  PadByte := $80;
+  Ctx.Buf[BufIdx] := PadByte;
+  Inc(BufIdx);
+  if BufIdx > 56 then
+  begin
+    while BufIdx < 64 do
+    begin
+      Ctx.Buf[BufIdx] := 0;
+      Inc(BufIdx);
+    end;
+    Sha256Block(Ctx, Ctx.Buf, 0);
+    BufIdx := 0;
+  end;
+  while BufIdx < 56 do
+  begin
+    Ctx.Buf[BufIdx] := 0;
+    Inc(BufIdx);
+  end;
+  for i := 0 to 7 do
+    LenBytes[7 - i] := Byte((BitLen shr (i * 8)) and $FF);
+  for i := 0 to 7 do
+    Ctx.Buf[56 + i] := LenBytes[i];
+  Sha256Block(Ctx, Ctx.Buf, 0);
+  Result := '';
+  for i := 0 to 7 do
+    Result := Result + LowerCase(IntToHex(Ctx.State[i], 8));
+end;
+
+function SHA256RawBytes(const S: RawByteString): string;
+var
+  Ctx: TSHA256Ctx;
+begin
+  Sha256Init(Ctx);
+  if Length(S) > 0 then
+    Sha256Update(Ctx, S[1], Length(S));
+  Result := Sha256FinalHex(Ctx);
+end;
+
+function SHA256FileCanonical(const AFilePath: string): string;
+var
+  FS: TFileStream;
+  Raw, Norm: RawByteString;
+  IsBinary: Boolean;
+  i, OutLen: SizeInt;
+begin
+  Raw := '';
+  FS := TFileStream.Create(AFilePath, fmOpenRead or fmShareDenyWrite);
+  try
+    if FS.Size > 0 then
+    begin
+      SetLength(Raw, FS.Size);
+      FS.ReadBuffer(Raw[1], FS.Size);
+    end;
+  finally
+    FS.Free;
+  end;
+
+  IsBinary := False;
+  for i := 1 to Length(Raw) do
+    if Raw[i] = #0 then
+    begin
+      IsBinary := True;
+      Break;
+    end;
+
+  if IsBinary or (Length(Raw) = 0) then
+    Result := SHA256RawBytes(Raw)
+  else
+  begin
+    SetLength(Norm, Length(Raw));
+    OutLen := 0;
+    i := 1;
+    while i <= Length(Raw) do
+    begin
+      if (Raw[i] = #13) and (i < Length(Raw)) and (Raw[i + 1] = #10) then
+      begin
+        Inc(OutLen);
+        Norm[OutLen] := #10;
+        Inc(i, 2);
+      end
+      else
+      begin
+        Inc(OutLen);
+        Norm[OutLen] := Raw[i];
+        Inc(i);
+      end;
+    end;
+    SetLength(Norm, OutLen);
+    Result := SHA256RawBytes(Norm);
+  end;
+end;
+
+function CompareOrdinalStrings(List: TStringList; Index1, Index2: Integer): Integer;
+begin
+  Result := CompareStr(List[Index1], List[Index2]);
+end;
+
+function ComputePackageChecksum(const APkgDir: string): string;
+var
+  RelList: TStringList;
+  RootDir, Combined: string;
+  i: Integer;
+
+  function ShouldSkipDir(const DName: string): Boolean;
+  var
+    L: string;
+  begin
+    L := LowerCase(DName);
+    Result := (L = '.git') or (L = 'bin') or (L = 'build') or
+              (L = 'generated') or (L = '__pycache__') or (L = '.delsafe');
+  end;
+
+  function ShouldSkipFile(const FName: string): Boolean;
+  var
+    E: string;
+  begin
+    E := LowerCase(ExtractFileExt(FName));
+    Result := (E = '.o') or (E = '.ppu') or (E = '.exe') or
+              (E = '.pyc') or (E = '.pyo') or (E = '.pyd');
+  end;
+
+  procedure WalkDir(const CurDir, RelPrefix: string);
+  var
+    SR: TSearchRec;
+    FullP, RelP: string;
+  begin
+    if FindFirst(IncludeTrailingPathDelimiter(CurDir) + '*', faAnyFile, SR) = 0 then
+    begin
+      try
+        repeat
+          if (SR.Name = '.') or (SR.Name = '..') then Continue;
+          FullP := IncludeTrailingPathDelimiter(CurDir) + SR.Name;
+          if RelPrefix = '' then RelP := SR.Name else RelP := RelPrefix + '/' + SR.Name;
+          if (SR.Attr and faDirectory) <> 0 then
+          begin
+            if not ShouldSkipDir(SR.Name) then
+              WalkDir(FullP, RelP);
+          end
+          else
+          begin
+            if not ShouldSkipFile(SR.Name) then
+              RelList.Add(RelP);
+          end;
+        until FindNext(SR) <> 0;
+      finally
+        FindClose(SR);
+      end;
+    end;
+  end;
+
+begin
+  Result := '';
+  RootDir := ExcludeTrailingPathDelimiter(ExpandFileName(APkgDir));
+  if not DirectoryExists(RootDir) then Exit;
+  RelList := TStringList.Create;
+  try
+    WalkDir(RootDir, '');
+    RelList.CustomSort(@CompareOrdinalStrings);
+    Combined := '';
+    for i := 0 to RelList.Count - 1 do
+      Combined := Combined + RelList[i] + ':' + SHA256FileCanonical(RootDir + DirectorySeparator + StringReplace(RelList[i], '/', DirectorySeparator, [rfReplaceAll])) + ';';
+    Result := SHA256RawBytes(RawByteString(Combined));
+  finally
+    RelList.Free;
+  end;
+end;
+
+function LoadRegistryJson(out LocalRepoPath: string; out IsLocal: Boolean): TJSONObject;
+var
+  IdxFile, JsonText: string;
+  SL: TStringList;
+  Data: TJSONData;
+begin
+  Result := nil;
+  IsLocal := False;
+  LocalRepoPath := FindLocalEcosystemRepo;
+  JsonText := '';
+
+  if LocalRepoPath <> '' then
+  begin
+    IdxFile := LocalRepoPath + DirectorySeparator + 'registry' + DirectorySeparator + 'index.json';
+    if FileExists(IdxFile) then
+    begin
+      SL := TStringList.Create;
+      try
+        SL.LoadFromFile(IdxFile);
+        JsonText := SL.Text;
+        IsLocal := True;
+      finally
+        SL.Free;
+      end;
+    end;
+  end;
+
+  if Trim(JsonText) = '' then
+  begin
+    ExecCmdCapture('curl -fsSL "https://raw.githubusercontent.com/affonsoelias/blaiseNotebook-ecosystem/main/registry/index.json"', JsonText);
+    IsLocal := False;
+  end;
+
+  if Trim(JsonText) = '' then Exit;
+  try
+    Data := GetJSON(JsonText);
+    if Data is TJSONObject then
+      Result := TJSONObject(Data)
+    else
+      Data.Free;
+  except
+    Result := nil;
+  end;
+end;
+
+function FindRegistryEntry(RegObj: TJSONObject; const Section, Name, WantedVer: string): TJSONObject;
+var
+  Arr: TJSONArray;
+  Item: TJSONObject;
+  i: Integer;
+begin
+  Result := nil;
+  if (RegObj = nil) or (RegObj.IndexOfName(Section) < 0) then Exit;
+  if not (RegObj.Elements[Section] is TJSONArray) then Exit;
+  Arr := TJSONArray(RegObj.Elements[Section]);
+  for i := 0 to Arr.Count - 1 do
+  begin
+    if Arr.Items[i] is TJSONObject then
+    begin
+      Item := TJSONObject(Arr.Items[i]);
+      if SameText(Item.Get('name', ''), Name) then
+      begin
+        if (WantedVer = '') or (LowerCase(WantedVer) = 'latest') or (Item.Get('version', '') = WantedVer) then
+        begin
+          Result := Item;
+          Exit;
+        end;
+      end;
+    end;
+  end;
+end;
+
+function GetLockFilePathForDir(const ATargetDir: string): string;
+begin
+  if Trim(ATargetDir) = '' then
+    Result := GetCurrentDir + DirectorySeparator + 'bvnb.lock'
+  else
+    Result := ExcludeTrailingPathDelimiter(ExtractFileDir(ExcludeTrailingPathDelimiter(ATargetDir))) + DirectorySeparator + 'bvnb.lock';
+end;
+
+function GetLockFilePath: string;
+begin
+  Result := GetCurrentDir + DirectorySeparator + 'bvnb.lock';
+end;
+
+procedure RecordLockEntry(const Kind, Name, Version, Checksum, Source: string; const ATargetDir: string = '');
+var
+  LockPath, Section: string;
+  SL: TStringList;
+  Data: TJSONData;
+  RootObj, SecObj, EntryObj: TJSONObject;
+begin
+  if ATargetDir <> '' then
+    LockPath := GetLockFilePathForDir(ATargetDir)
+  else
+    LockPath := GetLockFilePath;
+  ForceDirectories(ExtractFileDir(LockPath));
+  if Kind = 'tool' then Section := 'tools' else Section := 'packages';
+  RootObj := nil;
+  if FileExists(LockPath) then
+  begin
+    SL := TStringList.Create;
+    try
+      try
+        SL.LoadFromFile(LockPath);
+        Data := GetJSON(SL.Text);
+        if Data is TJSONObject then
+          RootObj := TJSONObject(Data)
+        else
+          Data.Free;
+      except
+        RootObj := nil;
+      end;
+    finally
+      SL.Free;
+    end;
+  end;
+
+  if RootObj = nil then
+  begin
+    RootObj := TJSONObject.Create;
+    RootObj.Add('lockfile_version', '1.0');
+  end;
+  try
+    if (RootObj.IndexOfName(Section) < 0) or not (RootObj.Elements[Section] is TJSONObject) then
+    begin
+      if RootObj.IndexOfName(Section) >= 0 then RootObj.Delete(Section);
+      SecObj := TJSONObject.Create;
+      RootObj.Add(Section, SecObj);
+    end
+    else
+      SecObj := TJSONObject(RootObj.Elements[Section]);
+
+    if SecObj.IndexOfName(Name) >= 0 then SecObj.Delete(Name);
+    EntryObj := TJSONObject.Create;
+    EntryObj.Add('version', Version);
+    EntryObj.Add('checksum', Checksum);
+    EntryObj.Add('source', Source);
+    SecObj.Add(Name, EntryObj);
+
+    SL := TStringList.Create;
+    try
+      SL.Text := RootObj.FormatJSON;
+      SL.SaveToFile(LockPath);
+    finally
+      SL.Free;
+    end;
+  finally
+    RootObj.Free;
+  end;
+end;
+
+function ReadLockChecksum(const Kind, Name: string; const ALockPath: string = ''): string;
+var
+  LockPath, Section: string;
+  SL: TStringList;
+  Data: TJSONData;
+  RootObj, SecObj: TJSONObject;
+begin
+  Result := '';
+  if ALockPath <> '' then
+    LockPath := ALockPath
+  else
+    LockPath := GetLockFilePath;
+  if not FileExists(LockPath) then Exit;
+  if Kind = 'tool' then Section := 'tools' else Section := 'packages';
+  SL := TStringList.Create;
+  try
+    try
+      SL.LoadFromFile(LockPath);
+      Data := GetJSON(SL.Text);
+      try
+        if (Data is TJSONObject) then
+        begin
+          RootObj := TJSONObject(Data);
+          if (RootObj.IndexOfName(Section) >= 0) and (RootObj.Elements[Section] is TJSONObject) then
+          begin
+            SecObj := TJSONObject(RootObj.Elements[Section]);
+            if (SecObj.IndexOfName(Name) >= 0) and (SecObj.Elements[Name] is TJSONObject) then
+              Result := LowerCase(Trim(TJSONObject(SecObj.Elements[Name]).Get('checksum', '')));
+          end;
+        end;
+      finally
+        Data.Free;
+      end;
+    except
+      Result := '';
+    end;
+  finally
+    SL.Free;
+  end;
+end;
+
+function AuditWorkspaceDir(const Kind, BaseDir: string): Boolean;
+var
+  Section, ItemDir, Expected, Actual, LocalRepo, LockPath: string;
+  RegObj, EntryObj: TJSONObject;
+  IsLocal: Boolean;
+  SR: TSearchRec;
+  OkCount, TamperedCount, UntrackedCount: Integer;
+begin
+  Result := True;
+  OkCount := 0; TamperedCount := 0; UntrackedCount := 0;
+  if Kind = 'tool' then Section := 'tools' else Section := 'packages';
+  LockPath := GetLockFilePathForDir(BaseDir);
+
+  WriteLn('');
+  WriteLn('======================================================================');
+  if Kind = 'tool' then
+    WriteLn('  BlaiseNotebook Tool Integrity Audit (bvnb tools audit)')
+  else
+    WriteLn('  BlaiseNotebook Package Integrity Audit (bvnb pkg audit)');
+  WriteLn('======================================================================');
+  WriteLn('  Workspace Dir:  ', BaseDir);
+  WriteLn('  Lockfile:       ', LockPath);
+  WriteLn('======================================================================');
+  WriteLn('');
+
+  if not DirectoryExists(BaseDir) then
+  begin
+    WriteLn('  (No installed ' + Section + ' in ' + BaseDir + ')');
+    WriteLn('');
+    Exit;
+  end;
+
+  RegObj := LoadRegistryJson(LocalRepo, IsLocal);
+  try
+    if FindFirst(IncludeTrailingPathDelimiter(BaseDir) + '*', faAnyFile, SR) = 0 then
+    begin
+      try
+        repeat
+          if ((SR.Attr and faDirectory) <> 0) and (SR.Name <> '.') and (SR.Name <> '..') and (SR.Name[1] <> '.') then
+          begin
+            ItemDir := IncludeTrailingPathDelimiter(BaseDir) + SR.Name;
+            Actual := ComputePackageChecksum(ItemDir);
+            Expected := ReadLockChecksum(Kind, SR.Name, LockPath);
+            if Expected = '' then
+            begin
+              EntryObj := FindRegistryEntry(RegObj, Section, SR.Name, 'latest');
+              if EntryObj <> nil then
+                Expected := LowerCase(Trim(EntryObj.Get('checksum', '')));
+            end;
+
+            if Expected = '' then
+            begin
+              WriteLn('  [UNTRACKED] ' + PadRight(SR.Name, 22) + ' sha256:' + Copy(Actual, 1, 12) + '...');
+              Inc(UntrackedCount);
+            end
+            else if Actual = Expected then
+            begin
+              WriteLn('  [OK]        ' + PadRight(SR.Name, 22) + ' sha256:' + Copy(Actual, 1, 12) + '...');
+              Inc(OkCount);
+            end
+            else
+            begin
+              WriteLn('  [TAMPERED]  ' + PadRight(SR.Name, 22) + ' expected:' + Copy(Expected, 1, 12) + '... got:' + Copy(Actual, 1, 12) + '...');
+              Inc(TamperedCount);
+              Result := False;
+            end;
+          end;
+        until FindNext(SR) <> 0;
+      finally
+        FindClose(SR);
+      end;
+    end;
+  finally
+    if RegObj <> nil then RegObj.Free;
+  end;
+
+  WriteLn('');
+  WriteLn('  Summary: ', OkCount, ' ok | ', TamperedCount, ' tampered | ', UntrackedCount, ' untracked');
+  WriteLn('======================================================================');
+  WriteLn('');
 end;
 
 function IsReservedPackageName(const AName: string): Boolean;
@@ -850,13 +1783,18 @@ end;
 
 procedure CmdPackage;
 var
-  SubCmd, PkgArg, PkgName, PkgVer, RepoDir, PackagesDir, CoreDir, ExtDir, UserPkgDir: string;
+  SubCmd, PkgArg, PkgName, PkgVer, RepoDir, PackagesDir, CoreDir, ExtDir, UserPkgDir, GlobalPkgDir, ArgStr, ScopeLabel: string;
   LocalEcoRepo, LocalEcoPkg, ManifestFile, PkgDesc, MainUnit, UnitName, DestDir, TargetDir: string;
   EcoJsonFile, EcoContent, DummyOut, PyExe, PyVer, PySource: string;
   Lines, ManifestLines: TStringList;
-  FoundAny, IsCoOff: Boolean;
-  p, i: Integer;
+  FoundAny, IsCoOff, IsGlobal: Boolean;
+  p, i, idx: Integer;
   SR: TSearchRec;
+  RegObj, EntryObj, ItemObj: TJSONObject;
+  Arr: TJSONArray;
+  IsLocalReg: Boolean;
+  RName, RVer, RDesc, RClass, RHash, RLang: string;
+  ExpectedCS, ActualCS, SrcLabel, SubDirRel, GitUrl, GitRef, TmpClone, InstalledVer: string;
 
   procedure ListDirPackages(const ATitle, ABaseDir: string; const ADefaultType: string);
   var
@@ -947,14 +1885,29 @@ begin
   PackagesDir := RepoDir + DirectorySeparator + 'frontend' + DirectorySeparator + 'server' + DirectorySeparator + 'packages';
   CoreDir := PackagesDir + DirectorySeparator + 'core';
   ExtDir := PackagesDir + DirectorySeparator + 'external';
+  GlobalPkgDir := GetUserConfigDir + DirectorySeparator + 'packages';
   UserPkgDir := GetCurrentDir + DirectorySeparator + 'packages';
+  ScopeLabel := './packages/';
 
+  IsGlobal := False;
   SubCmd := '';
   PkgArg := '';
-  if ParamCount >= 2 then
-    SubCmd := LowerCase(Trim(ParamStr(2)));
-  if ParamCount >= 3 then
-    PkgArg := Trim(ParamStr(3));
+  for i := 2 to ParamCount do
+  begin
+    ArgStr := Trim(ParamStr(i));
+    if (ArgStr = '--global') or (ArgStr = '-g') then
+      IsGlobal := True
+    else if SubCmd = '' then
+      SubCmd := LowerCase(ArgStr)
+    else if (PkgArg = '') and (Copy(ArgStr, 1, 1) <> '-') then
+      PkgArg := ArgStr;
+  end;
+
+  if IsGlobal then
+  begin
+    UserPkgDir := GlobalPkgDir;
+    ScopeLabel := '~/.blaisenotebook/packages/';
+  end;
 
   if (SubCmd = 'list') or (SubCmd = 'ls') or (SubCmd = '') then
   begin
@@ -964,22 +1917,34 @@ begin
     WriteLn('======================================================================');
     WriteLn('  Workspace Dir:  ', GetCurrentDir);
     WriteLn('  Official Dir:   ', PackagesDir);
+    WriteLn('  Global Dir:     ', GlobalPkgDir);
     WriteLn('======================================================================');
     WriteLn('');
 
     ListDirPackages('Official Built-in Core System (frontend/server/packages/core)', CoreDir, 'BUILT-IN');
     ListDirPackages('Official Built-in Scientific Packages (frontend/server/packages/external)', ExtDir, 'BUILT-IN');
-    ListDirPackages('Workspace Packages (./packages/)', UserPkgDir, '');
+    if DirectoryExists(GlobalPkgDir) then
+      ListDirPackages('Global User Packages (~/.blaisenotebook/packages)', GlobalPkgDir, '');
+    if not IsGlobal then
+      ListDirPackages('Workspace Packages (./packages/)', GetCurrentDir + DirectorySeparator + 'packages', '');
 
     WriteLn('======================================================================');
     WriteLn('  Tips:');
-    WriteLn('    bvnb pkg search [query]       Search community registry packages');
-    WriteLn('    bvnb pkg info <name>          View detailed package information');
-    WriteLn('    bvnb pkg install <name>       Install package into ./packages/');
-    WriteLn('    bvnb pkg create <name>        Scaffold new package in ./packages/');
-    WriteLn('    bvnb pkg remove <name>        Remove third-party package from ./packages/');
+    WriteLn('    bvnb pkg search [query]          Search community registry packages');
+    WriteLn('    bvnb pkg info <name>             View detailed package information');
+    WriteLn('    bvnb pkg install <name> [-g]     Install into ./packages/ (or --global)');
+    WriteLn('    bvnb pkg audit [--global]        Verify installed packages against SHA-256');
+    WriteLn('    bvnb pkg create <name>           Scaffold new package in ./packages/');
+    WriteLn('    bvnb pkg remove <name> [-g]      Remove package from ./packages/ (or --global)');
     WriteLn('======================================================================');
     WriteLn('');
+    Exit;
+  end;
+
+  if (SubCmd = 'audit') or (SubCmd = 'verify') then
+  begin
+    if not AuditWorkspaceDir('package', UserPkgDir) then
+      Halt(1);
     Exit;
   end;
 
@@ -996,68 +1961,58 @@ begin
     WriteLn('======================================================================');
     WriteLn('');
 
-    LocalEcoRepo := FindLocalEcosystemRepo;
-    if LocalEcoRepo <> '' then
-      EcoJsonFile := LocalEcoRepo + DirectorySeparator + 'ecosystem.json'
-    else
-      EcoJsonFile := '';
-
     FoundAny := False;
-    if FileExists(EcoJsonFile) then
+    LocalEcoRepo := '';
     begin
-      WriteLn('  [+] Connected to local ecosystem registry: ' + LocalEcoRepo);
-      WriteLn('');
-      if DirectoryExists(LocalEcoRepo + DirectorySeparator + 'packages') then
-      begin
-        Lines := TStringList.Create;
-        try
-          if FindFirst(LocalEcoRepo + DirectorySeparator + 'packages' + DirectorySeparator + '*', faAnyFile, SR) = 0 then
+      RegObj := LoadRegistryJson(LocalEcoRepo, IsLocalReg);
+      try
+        if RegObj <> nil then
+        begin
+          if IsLocalReg then
+            WriteLn('  [+] Connected to local registry: ' + LocalEcoRepo + '/registry/index.json')
+          else
+            WriteLn('  [+] Connected to online registry: affonsoelias/blaiseNotebook-ecosystem/registry/index.json');
+          WriteLn('');
+
+          if (RegObj.IndexOfName('packages') >= 0) and (RegObj.Elements['packages'] is TJSONArray) then
           begin
-            repeat
-              if ((SR.Attr and faDirectory) <> 0) and (SR.Name <> '.') and (SR.Name <> '..') and (SR.Name <> '_template') then
+            Arr := TJSONArray(RegObj.Elements['packages']);
+            for idx := 0 to Arr.Count - 1 do
+            begin
+              if Arr.Items[idx] is TJSONObject then
               begin
-                if (PkgArg = '') or (Pos(LowerCase(PkgArg), LowerCase(SR.Name)) > 0) then
+                ItemObj := TJSONObject(Arr.Items[idx]);
+                RName := ItemObj.Get('name', '');
+                if (PkgArg = '') or (Pos(LowerCase(PkgArg), LowerCase(RName)) > 0) or
+                   (Pos(LowerCase(PkgArg), LowerCase(ItemObj.Get('description', ''))) > 0) then
                 begin
-                  ManifestFile := LocalEcoRepo + DirectorySeparator + 'packages' + DirectorySeparator + SR.Name + DirectorySeparator + 'package.json';
-                  PkgVer := ReadPackageJsonField(ManifestFile, 'version');
-                  if PkgVer = '' then PkgVer := '1.0.0';
-                  PkgDesc := ReadPackageJsonField(ManifestFile, 'description');
+                  RVer := ItemObj.Get('version', '1.0.0');
+                  RDesc := ItemObj.Get('description', '');
+                  RClass := UpperCase(ItemObj.Get('classification', 'community'));
+                  RHash := ItemObj.Get('checksum', '');
+                  RLang := ItemObj.Get('language', 'pascal');
 
-                  Write('    * ' + PadRight(SR.Name, 22) + ' [v' + PkgVer + ']');
-                  if IsCoOfficialPackageName(SR.Name) then
-                    Write(' [CO-OFFICIAL]')
-                  else
-                    Write(' [COMMUNITY]  ');
-
-                  if DirectoryExists(UserPkgDir + DirectorySeparator + SR.Name) then
-                    Write('  [INSTALLED IN WORKSPACE]')
+                  Write('    * ' + PadRight(RName, 20) + ' [v' + RVer + '] [' + RClass + '] [' + RLang + ']');
+                  if DirectoryExists(UserPkgDir + DirectorySeparator + RName) then
+                    Write('  [INSTALLED]')
                   else
                     Write('  [AVAILABLE]');
                   WriteLn('');
-                  if PkgDesc <> '' then
-                    WriteLn('        ' + PkgDesc);
+                  if RDesc <> '' then
+                    WriteLn('        ' + RDesc);
+                  if RHash <> '' then
+                    WriteLn('        sha256: ' + Copy(RHash, 1, 16) + '...');
                   FoundAny := True;
                 end;
               end;
-            until FindNext(SR) <> 0;
-            FindClose(SR);
+            end;
           end;
-        finally
-          Lines.Free;
-        end;
+        end
+        else
+          WriteLn('  [!] Registry currently offline or unreachable.');
+      finally
+        if RegObj <> nil then RegObj.Free;
       end;
-    end
-    else
-    begin
-      WriteLn('  [INFO] Querying online GitHub registry (affonsoelias/blaiseNotebook-ecosystem)...');
-      ExecCmdCapture('curl -s https://raw.githubusercontent.com/affonsoelias/blaiseNotebook-ecosystem/main/ecosystem.json', EcoContent);
-      if Pos('"packages"', EcoContent) > 0 then
-      begin
-        WriteLn('  [v] Registry online catalog reachable.');
-        FoundAny := True;
-      end
-      else
-        WriteLn('  [!] Remote registry currently offline or initializing.');
     end;
 
     if not FoundAny then
@@ -1182,44 +2137,103 @@ begin
     ForceDirectories(UserPkgDir);
     DestDir := UserPkgDir + DirectorySeparator + PkgName;
 
-    LocalEcoRepo := FindLocalEcosystemRepo;
-    if LocalEcoRepo <> '' then
-      LocalEcoPkg := LocalEcoRepo + DirectorySeparator + 'packages' + DirectorySeparator + PkgName
-    else
-      LocalEcoPkg := '';
+    RegObj := LoadRegistryJson(LocalEcoRepo, IsLocalReg);
+    try
+      EntryObj := FindRegistryEntry(RegObj, 'packages', PkgName, PkgVer);
+      ExpectedCS := '';
+      SubDirRel := 'packages' + DirectorySeparator + PkgName;
+      GitUrl := '';
+      GitRef := '';
+      InstalledVer := PkgVer;
+      SrcLabel := 'local';
 
-    if DirectoryExists(LocalEcoPkg) then
-    begin
-      WriteLn('  [+] Installing package from local ecosystem: ' + LocalEcoPkg + '...');
-      if DirectoryExists(DestDir) then
-        DeleteDirRecursive(DestDir);
-      CopyDirectory(LocalEcoPkg, DestDir);
-    end
-    else
-    begin
-      WriteLn('  [+] Fetching package from GitHub releases (affonsoelias/blaiseNotebook-ecosystem)...');
-      DummyOut := '';
-      ExecCmdCapture('curl -s -L "https://github.com/affonsoelias/blaiseNotebook-ecosystem/releases/download/' + PkgName + '-' + PkgVer + '/' + PkgName + '-' + PkgVer + '.zip" -o "' + UserPkgDir + DirectorySeparator + PkgName + '.zip"', DummyOut);
-      if FileExists(UserPkgDir + DirectorySeparator + PkgName + '.zip') then
+      if EntryObj <> nil then
       begin
-        {$IFDEF WINDOWS}
-        ExecCmdCapture('tar -xf "' + UserPkgDir + DirectorySeparator + PkgName + '.zip" -C "' + DestDir + '"', DummyOut);
-        {$ELSE}
-        ExecCmdCapture('unzip -q -o "' + UserPkgDir + DirectorySeparator + PkgName + '.zip" -d "' + DestDir + '"', DummyOut);
-        {$ENDIF}
-        DeleteFile(UserPkgDir + DirectorySeparator + PkgName + '.zip');
+        ExpectedCS := LowerCase(Trim(EntryObj.Get('checksum', '')));
+        InstalledVer := EntryObj.Get('version', PkgVer);
+        if EntryObj.Get('subdir', '') <> '' then
+          SubDirRel := StringReplace(EntryObj.Get('subdir', ''), '/', DirectorySeparator, [rfReplaceAll]);
+        GitUrl := EntryObj.Get('git', '');
+        GitRef := EntryObj.Get('commit', '');
+        if GitRef = '' then GitRef := EntryObj.Get('tag', '');
+      end;
+
+      if LocalEcoRepo <> '' then
+        LocalEcoPkg := LocalEcoRepo + DirectorySeparator + SubDirRel
+      else
+        LocalEcoPkg := '';
+
+      if (LocalEcoPkg <> '') and DirectoryExists(LocalEcoPkg) then
+      begin
+        WriteLn('  [+] Installing package from local ecosystem: ' + LocalEcoPkg + '...');
+        if DirectoryExists(DestDir) then
+          DeleteDirRecursive(DestDir);
+        CopyDirectory(LocalEcoPkg, DestDir);
+        SrcLabel := 'local:' + LocalEcoPkg;
+      end
+      else if GitUrl <> '' then
+      begin
+        TmpClone := GetTempDir + 'bvnb_clone_' + PkgName;
+        if DirectoryExists(TmpClone) then DeleteDirRecursive(TmpClone);
+        WriteLn('  [+] Cloning package from ' + GitUrl + '...');
+        ExecCmdCapture('git clone --depth 1 "' + GitUrl + '" "' + TmpClone + '"', DummyOut);
+        if GitRef <> '' then
+          ExecCmdCapture('git -C "' + TmpClone + '" checkout --quiet "' + GitRef + '"', DummyOut);
+        if DirectoryExists(TmpClone + DirectorySeparator + SubDirRel) then
+        begin
+          if DirectoryExists(DestDir) then DeleteDirRecursive(DestDir);
+          CopyDirectory(TmpClone + DirectorySeparator + SubDirRel, DestDir);
+          SrcLabel := GitUrl + '#' + GitRef;
+        end;
+        if DirectoryExists(TmpClone) then DeleteDirRecursive(TmpClone);
       end
       else
+      begin
+        WriteLn('  [+] Fetching package from GitHub releases (affonsoelias/blaiseNotebook-ecosystem)...');
+        DummyOut := '';
+        ExecCmdCapture('curl -fsSL "https://github.com/affonsoelias/blaiseNotebook-ecosystem/releases/download/' + PkgName + '-' + PkgVer + '/' + PkgName + '-' + PkgVer + '.zip" -o "' + UserPkgDir + DirectorySeparator + PkgName + '.zip"', DummyOut);
+        if FileExists(UserPkgDir + DirectorySeparator + PkgName + '.zip') then
+        begin
+          ForceDirectories(DestDir);
+          {$IFDEF WINDOWS}
+          ExecCmdCapture('tar -xf "' + UserPkgDir + DirectorySeparator + PkgName + '.zip" -C "' + DestDir + '"', DummyOut);
+          {$ELSE}
+          ExecCmdCapture('unzip -q -o "' + UserPkgDir + DirectorySeparator + PkgName + '.zip" -d "' + DestDir + '"', DummyOut);
+          {$ENDIF}
+          DeleteFile(UserPkgDir + DirectorySeparator + PkgName + '.zip');
+          SrcLabel := 'release:' + PkgName + '@' + PkgVer;
+        end;
+      end;
+
+      if not DirectoryExists(DestDir) then
       begin
         WriteLn('  [ERROR] Package "' + PkgName + '" not found in ecosystem registry.');
         WriteLn('          Verify package name with: bvnb pkg search');
         Halt(1);
       end;
+
+      ActualCS := ComputePackageChecksum(DestDir);
+      if (ExpectedCS <> '') and (ActualCS <> ExpectedCS) then
+      begin
+        WriteLn('  [SECURITY ERROR] SHA-256 checksum mismatch for "' + PkgName + '"!');
+        WriteLn('    Expected: ' + ExpectedCS);
+        WriteLn('    Actual:   ' + ActualCS);
+        DeleteDirRecursive(DestDir);
+        Halt(1);
+      end;
+      if ExpectedCS <> '' then
+        WriteLn('  [v] SHA-256 integrity verified: ' + ActualCS)
+      else
+        WriteLn('  [!] No registry checksum available (recorded local digest: ' + Copy(ActualCS, 1, 16) + '...)');
+
+      RecordLockEntry('package', PkgName, InstalledVer, ActualCS, SrcLabel, UserPkgDir);
+    finally
+      if RegObj <> nil then RegObj.Free;
     end;
 
     if DirectoryExists(DestDir) then
     begin
-      WriteLn('  [SUCCESS] Package "' + PkgName + '" installed successfully in ./packages/' + PkgName + '!');
+      WriteLn('  [SUCCESS] Package "' + PkgName + '" installed successfully in ' + ScopeLabel + PkgName + '!');
 
       if FileExists(DestDir + DirectorySeparator + 'requirements.txt') then
       begin
@@ -1266,11 +2280,11 @@ begin
     DestDir := UserPkgDir + DirectorySeparator + PkgArg;
     if not DirectoryExists(DestDir) then
     begin
-      WriteLn('  [ERROR] Package "' + PkgArg + '" is not installed in ./packages/');
+      WriteLn('  [ERROR] Package "' + PkgArg + '" is not installed in ' + ScopeLabel);
       Halt(1);
     end;
 
-    WriteLn('  [+] Removing package ./packages/' + PkgArg + '...');
+    WriteLn('  [+] Removing package ' + ScopeLabel + PkgArg + '...');
     DeleteDirRecursive(DestDir);
     WriteLn('  [SUCCESS] Package "' + PkgArg + '" removed successfully.');
     Exit;
@@ -1482,7 +2496,7 @@ begin
     Exit;
   end;
 
-  WriteLn('Unknown pkg sub-command: "', SubCmd, '". Use "list", "search", "info", "install", "remove", or "create".');
+  WriteLn('Unknown pkg sub-command: "', SubCmd, '". Use "list", "search", "info", "install", "audit", "remove", or "create".');
 end;
 
 // =====================================================================
@@ -1491,13 +2505,18 @@ end;
 
 procedure CmdTools;
 var
-  SubCmd, ToolArg, ToolName, ToolVer, RepoDir, ToolsDir, UserToolsDir, UnitName: string;
+  SubCmd, ToolArg, ToolName, ToolVer, RepoDir, ToolsDir, UserToolsDir, GlobalToolsDir, UnitName, ArgStr, ScopeLabel: string;
   LocalEcoRepo, LocalEcoTool, ManifestFile, ToolDesc, MainUnit, BinCmd, DestDir, TargetDir: string;
   EcoJsonFile, EcoContent, DummyOut, PyExe, PyVer, PySource, RunCmd, RunExe, ExtraArgs: string;
   Lines, ManifestLines: TStringList;
-  FoundAny, IsOfficial, IsCoOff: Boolean;
-  p, i, ExitCode: Integer;
+  FoundAny, IsOfficial, IsCoOff, IsGlobal: Boolean;
+  p, i, idx, ExitCode, ToolArgIdx: Integer;
   SR: TSearchRec;
+  RegObj, EntryObj, ItemObj: TJSONObject;
+  Arr: TJSONArray;
+  IsLocalReg: Boolean;
+  RName, RVer, RDesc, RClass, RHash, RLang: string;
+  ExpectedCS, ActualCS, SrcLabel, SubDirRel, GitUrl, GitRef, TmpClone, InstalledVer: string;
 
   procedure ListDirTools(const ATitle, ABaseDir: string; const ADefaultType: string);
   var
@@ -1558,14 +2577,33 @@ var
 begin
   RepoDir := GetRepoRoot;
   ToolsDir := RepoDir + DirectorySeparator + 'frontend' + DirectorySeparator + 'server' + DirectorySeparator + 'packages' + DirectorySeparator + 'tools';
+  GlobalToolsDir := GetUserConfigDir + DirectorySeparator + 'tools';
   UserToolsDir := GetCurrentDir + DirectorySeparator + 'tools';
+  ScopeLabel := './tools/';
 
+  IsGlobal := False;
   SubCmd := '';
   ToolArg := '';
-  if ParamCount >= 2 then
-    SubCmd := LowerCase(Trim(ParamStr(2)));
-  if ParamCount >= 3 then
-    ToolArg := Trim(ParamStr(3));
+  ToolArgIdx := 0;
+  for i := 2 to ParamCount do
+  begin
+    ArgStr := Trim(ParamStr(i));
+    if (ArgStr = '--global') or (ArgStr = '-g') then
+      IsGlobal := True
+    else if SubCmd = '' then
+      SubCmd := LowerCase(ArgStr)
+    else if (ToolArg = '') and (Copy(ArgStr, 1, 1) <> '-') then
+    begin
+      ToolArg := ArgStr;
+      ToolArgIdx := i;
+    end;
+  end;
+
+  if IsGlobal then
+  begin
+    UserToolsDir := GlobalToolsDir;
+    ScopeLabel := '~/.blaisenotebook/tools/';
+  end;
 
   if (SubCmd = 'list') or (SubCmd = 'ls') or (SubCmd = '') then
   begin
@@ -1575,23 +2613,35 @@ begin
     WriteLn('======================================================================');
     WriteLn('  Workspace Dir:  ', GetCurrentDir);
     WriteLn('  Tools Dir:      ', UserToolsDir);
+    WriteLn('  Global Dir:     ', GlobalToolsDir);
     WriteLn('  Official Dir:   ', ToolsDir);
     WriteLn('======================================================================');
     WriteLn('');
 
     ListDirTools('Official Built-in Tools (frontend/server/packages/tools)', ToolsDir, 'BUILT-IN');
-    ListDirTools('Workspace Tools (./tools/)', UserToolsDir, '');
+    if DirectoryExists(GlobalToolsDir) then
+      ListDirTools('Global User Tools (~/.blaisenotebook/tools)', GlobalToolsDir, '');
+    if not IsGlobal then
+      ListDirTools('Workspace Tools (./tools/)', GetCurrentDir + DirectorySeparator + 'tools', '');
 
     WriteLn('======================================================================');
     WriteLn('  Tips:');
-    WriteLn('    bvnb tools run <name> [args]  Execute tool entry runner directly');
-    WriteLn('    bvnb tools search [query]     Search community registry tools');
-    WriteLn('    bvnb tools info <name>        View detailed tool information');
-    WriteLn('    bvnb tools install <name>     Install tool into ./tools/');
-    WriteLn('    bvnb tools create <name>      Scaffold new tool in ./tools/');
-    WriteLn('    bvnb tools remove <name>      Remove tool from ./tools/');
+    WriteLn('    bvnb tools run <name> [args]     Execute tool entry runner directly');
+    WriteLn('    bvnb tools search [query]        Search community registry tools');
+    WriteLn('    bvnb tools info <name>           View detailed tool information');
+    WriteLn('    bvnb tools install <name> [-g]   Install into ./tools/ (or --global)');
+    WriteLn('    bvnb tools audit [--global]      Verify installed tools against SHA-256');
+    WriteLn('    bvnb tools create <name>         Scaffold new tool in ./tools/');
+    WriteLn('    bvnb tools remove <name> [-g]    Remove tool from ./tools/ (or --global)');
     WriteLn('======================================================================');
     WriteLn('');
+    Exit;
+  end;
+
+  if (SubCmd = 'audit') or (SubCmd = 'verify') then
+  begin
+    if not AuditWorkspaceDir('tool', UserToolsDir) then
+      Halt(1);
     Exit;
   end;
 
@@ -1608,68 +2658,57 @@ begin
     WriteLn('======================================================================');
     WriteLn('');
 
-    LocalEcoRepo := FindLocalEcosystemRepo;
-    if LocalEcoRepo <> '' then
-      EcoJsonFile := LocalEcoRepo + DirectorySeparator + 'ecosystem.json'
-    else
-      EcoJsonFile := '';
-
     FoundAny := False;
-    if FileExists(EcoJsonFile) then
     begin
-      WriteLn('  [+] Connected to local ecosystem registry: ' + LocalEcoRepo);
-      WriteLn('');
-      if DirectoryExists(LocalEcoRepo + DirectorySeparator + 'tools') then
-      begin
-        Lines := TStringList.Create;
-        try
-          if FindFirst(LocalEcoRepo + DirectorySeparator + 'tools' + DirectorySeparator + '*', faAnyFile, SR) = 0 then
+      RegObj := LoadRegistryJson(LocalEcoRepo, IsLocalReg);
+      try
+        if RegObj <> nil then
+        begin
+          if IsLocalReg then
+            WriteLn('  [+] Connected to local registry: ' + LocalEcoRepo + '/registry/index.json')
+          else
+            WriteLn('  [+] Connected to online registry: affonsoelias/blaiseNotebook-ecosystem/registry/index.json');
+          WriteLn('');
+
+          if (RegObj.IndexOfName('tools') >= 0) and (RegObj.Elements['tools'] is TJSONArray) then
           begin
-            repeat
-              if ((SR.Attr and faDirectory) <> 0) and (SR.Name <> '.') and (SR.Name <> '..') and (SR.Name <> '_template') then
+            Arr := TJSONArray(RegObj.Elements['tools']);
+            for idx := 0 to Arr.Count - 1 do
+            begin
+              if Arr.Items[idx] is TJSONObject then
               begin
-                if (ToolArg = '') or (Pos(LowerCase(ToolArg), LowerCase(SR.Name)) > 0) then
+                ItemObj := TJSONObject(Arr.Items[idx]);
+                RName := ItemObj.Get('name', '');
+                if (ToolArg = '') or (Pos(LowerCase(ToolArg), LowerCase(RName)) > 0) or
+                   (Pos(LowerCase(ToolArg), LowerCase(ItemObj.Get('description', ''))) > 0) then
                 begin
-                  ManifestFile := LocalEcoRepo + DirectorySeparator + 'tools' + DirectorySeparator + SR.Name;
-                  ToolVer := ReadManifestField(ManifestFile, 'version');
-                  if ToolVer = '' then ToolVer := '1.0.0';
-                  ToolDesc := ReadManifestField(ManifestFile, 'description');
+                  RVer := ItemObj.Get('version', '1.0.0');
+                  RDesc := ItemObj.Get('description', '');
+                  RClass := UpperCase(ItemObj.Get('classification', 'community'));
+                  RHash := ItemObj.Get('checksum', '');
+                  RLang := ItemObj.Get('language', 'pascal');
 
-                  Write('    * ' + PadRight(SR.Name, 22) + ' [v' + ToolVer + ']');
-                  if IsCoOfficialToolName(SR.Name) then
-                    Write(' [CO-OFFICIAL]')
-                  else
-                    Write(' [COMMUNITY]  ');
-
-                  if DirectoryExists(UserToolsDir + DirectorySeparator + SR.Name) or DirectoryExists(ToolsDir + DirectorySeparator + SR.Name) then
+                  Write('    * ' + PadRight(RName, 20) + ' [v' + RVer + '] [' + RClass + '] [' + RLang + ']');
+                  if DirectoryExists(UserToolsDir + DirectorySeparator + RName) or DirectoryExists(ToolsDir + DirectorySeparator + RName) then
                     Write('  [INSTALLED]')
                   else
                     Write('  [AVAILABLE]');
                   WriteLn('');
-                  if ToolDesc <> '' then
-                    WriteLn('        ' + ToolDesc);
+                  if RDesc <> '' then
+                    WriteLn('        ' + RDesc);
+                  if RHash <> '' then
+                    WriteLn('        sha256: ' + Copy(RHash, 1, 16) + '...');
                   FoundAny := True;
                 end;
               end;
-            until FindNext(SR) <> 0;
-            FindClose(SR);
+            end;
           end;
-        finally
-          Lines.Free;
-        end;
+        end
+        else
+          WriteLn('  [!] Registry currently offline or unreachable.');
+      finally
+        if RegObj <> nil then RegObj.Free;
       end;
-    end
-    else
-    begin
-      WriteLn('  [INFO] Querying online GitHub registry (affonsoelias/blaiseNotebook-ecosystem)...');
-      ExecCmdCapture('curl -s https://raw.githubusercontent.com/affonsoelias/blaiseNotebook-ecosystem/main/ecosystem.json', EcoContent);
-      if Pos('"tools"', EcoContent) > 0 then
-      begin
-        WriteLn('  [v] Registry online catalog reachable.');
-        FoundAny := True;
-      end
-      else
-        WriteLn('  [!] Remote registry currently offline or initializing.');
     end;
 
     if not FoundAny then
@@ -1776,8 +2815,9 @@ begin
 
     // Collect extra arguments
     ExtraArgs := '';
-    for i := 4 to ParamCount do
-      ExtraArgs := ExtraArgs + ' ' + ParamStr(i);
+    if ToolArgIdx > 0 then
+      for i := ToolArgIdx + 1 to ParamCount do
+        ExtraArgs := ExtraArgs + ' ' + ParamStr(i);
 
     BinCmd := ReadManifestField(TargetDir, 'bin');
     MainUnit := ReadManifestField(TargetDir, 'main');
@@ -1866,44 +2906,103 @@ begin
     ForceDirectories(UserToolsDir);
     DestDir := UserToolsDir + DirectorySeparator + ToolName;
 
-    LocalEcoRepo := FindLocalEcosystemRepo;
-    if LocalEcoRepo <> '' then
-      LocalEcoTool := LocalEcoRepo + DirectorySeparator + 'tools' + DirectorySeparator + ToolName
-    else
-      LocalEcoTool := '';
+    RegObj := LoadRegistryJson(LocalEcoRepo, IsLocalReg);
+    try
+      EntryObj := FindRegistryEntry(RegObj, 'tools', ToolName, ToolVer);
+      ExpectedCS := '';
+      SubDirRel := 'tools' + DirectorySeparator + ToolName;
+      GitUrl := '';
+      GitRef := '';
+      InstalledVer := ToolVer;
+      SrcLabel := 'local';
 
-    if DirectoryExists(LocalEcoTool) then
-    begin
-      WriteLn('  [+] Installing tool from local ecosystem: ' + LocalEcoTool + '...');
-      if DirectoryExists(DestDir) then
-        DeleteDirRecursive(DestDir);
-      CopyDirectory(LocalEcoTool, DestDir);
-    end
-    else
-    begin
-      WriteLn('  [+] Fetching tool from GitHub releases (affonsoelias/blaiseNotebook-ecosystem)...');
-      DummyOut := '';
-      ExecCmdCapture('curl -s -L "https://github.com/affonsoelias/blaiseNotebook-ecosystem/releases/download/' + ToolName + '-' + ToolVer + '/' + ToolName + '-' + ToolVer + '.zip" -o "' + UserToolsDir + DirectorySeparator + ToolName + '.zip"', DummyOut);
-      if FileExists(UserToolsDir + DirectorySeparator + ToolName + '.zip') then
+      if EntryObj <> nil then
       begin
-        {$IFDEF WINDOWS}
-        ExecCmdCapture('tar -xf "' + UserToolsDir + DirectorySeparator + ToolName + '.zip" -C "' + DestDir + '"', DummyOut);
-        {$ELSE}
-        ExecCmdCapture('unzip -q -o "' + UserToolsDir + DirectorySeparator + ToolName + '.zip" -d "' + DestDir + '"', DummyOut);
-        {$ENDIF}
-        DeleteFile(UserToolsDir + DirectorySeparator + ToolName + '.zip');
+        ExpectedCS := LowerCase(Trim(EntryObj.Get('checksum', '')));
+        InstalledVer := EntryObj.Get('version', ToolVer);
+        if EntryObj.Get('subdir', '') <> '' then
+          SubDirRel := StringReplace(EntryObj.Get('subdir', ''), '/', DirectorySeparator, [rfReplaceAll]);
+        GitUrl := EntryObj.Get('git', '');
+        GitRef := EntryObj.Get('commit', '');
+        if GitRef = '' then GitRef := EntryObj.Get('tag', '');
+      end;
+
+      if LocalEcoRepo <> '' then
+        LocalEcoTool := LocalEcoRepo + DirectorySeparator + SubDirRel
+      else
+        LocalEcoTool := '';
+
+      if (LocalEcoTool <> '') and DirectoryExists(LocalEcoTool) then
+      begin
+        WriteLn('  [+] Installing tool from local ecosystem: ' + LocalEcoTool + '...');
+        if DirectoryExists(DestDir) then
+          DeleteDirRecursive(DestDir);
+        CopyDirectory(LocalEcoTool, DestDir);
+        SrcLabel := 'local:' + LocalEcoTool;
+      end
+      else if GitUrl <> '' then
+      begin
+        TmpClone := GetTempDir + 'bvnb_clone_' + ToolName;
+        if DirectoryExists(TmpClone) then DeleteDirRecursive(TmpClone);
+        WriteLn('  [+] Cloning tool from ' + GitUrl + '...');
+        ExecCmdCapture('git clone --depth 1 "' + GitUrl + '" "' + TmpClone + '"', DummyOut);
+        if GitRef <> '' then
+          ExecCmdCapture('git -C "' + TmpClone + '" checkout --quiet "' + GitRef + '"', DummyOut);
+        if DirectoryExists(TmpClone + DirectorySeparator + SubDirRel) then
+        begin
+          if DirectoryExists(DestDir) then DeleteDirRecursive(DestDir);
+          CopyDirectory(TmpClone + DirectorySeparator + SubDirRel, DestDir);
+          SrcLabel := GitUrl + '#' + GitRef;
+        end;
+        if DirectoryExists(TmpClone) then DeleteDirRecursive(TmpClone);
       end
       else
+      begin
+        WriteLn('  [+] Fetching tool from GitHub releases (affonsoelias/blaiseNotebook-ecosystem)...');
+        DummyOut := '';
+        ExecCmdCapture('curl -fsSL "https://github.com/affonsoelias/blaiseNotebook-ecosystem/releases/download/' + ToolName + '-' + ToolVer + '/' + ToolName + '-' + ToolVer + '.zip" -o "' + UserToolsDir + DirectorySeparator + ToolName + '.zip"', DummyOut);
+        if FileExists(UserToolsDir + DirectorySeparator + ToolName + '.zip') then
+        begin
+          ForceDirectories(DestDir);
+          {$IFDEF WINDOWS}
+          ExecCmdCapture('tar -xf "' + UserToolsDir + DirectorySeparator + ToolName + '.zip" -C "' + DestDir + '"', DummyOut);
+          {$ELSE}
+          ExecCmdCapture('unzip -q -o "' + UserToolsDir + DirectorySeparator + ToolName + '.zip" -d "' + DestDir + '"', DummyOut);
+          {$ENDIF}
+          DeleteFile(UserToolsDir + DirectorySeparator + ToolName + '.zip');
+          SrcLabel := 'release:' + ToolName + '@' + ToolVer;
+        end;
+      end;
+
+      if not DirectoryExists(DestDir) then
       begin
         WriteLn('  [ERROR] Tool "' + ToolName + '" not found in ecosystem registry.');
         WriteLn('          Verify tool name with: bvnb tools search');
         Halt(1);
       end;
+
+      ActualCS := ComputePackageChecksum(DestDir);
+      if (ExpectedCS <> '') and (ActualCS <> ExpectedCS) then
+      begin
+        WriteLn('  [SECURITY ERROR] SHA-256 checksum mismatch for "' + ToolName + '"!');
+        WriteLn('    Expected: ' + ExpectedCS);
+        WriteLn('    Actual:   ' + ActualCS);
+        DeleteDirRecursive(DestDir);
+        Halt(1);
+      end;
+      if ExpectedCS <> '' then
+        WriteLn('  [v] SHA-256 integrity verified: ' + ActualCS)
+      else
+        WriteLn('  [!] No registry checksum available (recorded local digest: ' + Copy(ActualCS, 1, 16) + '...)');
+
+      RecordLockEntry('tool', ToolName, InstalledVer, ActualCS, SrcLabel, UserToolsDir);
+    finally
+      if RegObj <> nil then RegObj.Free;
     end;
 
     if DirectoryExists(DestDir) then
     begin
-      WriteLn('  [SUCCESS] Tool "' + ToolName + '" installed successfully in ./tools/' + ToolName + '!');
+      WriteLn('  [SUCCESS] Tool "' + ToolName + '" installed successfully in ' + ScopeLabel + ToolName + '!');
 
       if FileExists(DestDir + DirectorySeparator + 'requirements.txt') then
       begin
@@ -1948,7 +3047,7 @@ begin
 
     if not DirectoryExists(DestDir) then
     begin
-      WriteLn('  [ERROR] Tool "' + ToolArg + '" is not installed in ./tools/');
+      WriteLn('  [ERROR] Tool "' + ToolArg + '" is not installed in ' + ScopeLabel);
       Halt(1);
     end;
 
@@ -2199,7 +3298,7 @@ begin
     Exit;
   end;
 
-  WriteLn('Unknown tools sub-command: "', SubCmd, '". Use "list", "search", "info", "run", "install", "remove", or "create".');
+  WriteLn('Unknown tools sub-command: "', SubCmd, '". Use "list", "search", "info", "run", "install", "audit", "remove", or "create".');
 end;
 
 // =====================================================================
@@ -2236,9 +3335,26 @@ begin
 
   WriteLn('  [+] Restoring backup: ' + ExtractFileName(BakBin) + ' -> ' + ExtractFileName(ActiveBin) + '...');
   {$IFDEF WINDOWS}
-  ExecCmdCapture('cmd.exe /c cd /d "' + BinDir + '" && copy /y bvnb.bak.exe bvnb.exe > nul 2>&1', DummyOut);
+  if FileExists(BinDir + DirectorySeparator + 'bvnb.old.exe') then
+    DeleteFile(BinDir + DirectorySeparator + 'bvnb.old.exe');
+  if not RenameFile(ActiveBin, BinDir + DirectorySeparator + 'bvnb.old.exe') then
+  begin
+    WriteLn('  [ERROR] Failed to move active binary aside for rollback.');
+    Halt(1);
+  end;
+  if not CopyFileSimple(BakBin, ActiveBin) then
+  begin
+    RenameFile(BinDir + DirectorySeparator + 'bvnb.old.exe', ActiveBin);
+    WriteLn('  [ERROR] Failed to copy backup binary into place.');
+    Halt(1);
+  end;
   {$ELSE}
-  ExecCmdCapture('cp -f "' + BakBin + '" "' + ActiveBin + '" && chmod +x "' + ActiveBin + '"', DummyOut);
+  if not CopyFileSimple(BakBin, ActiveBin) then
+  begin
+    WriteLn('  [ERROR] Failed to restore backup binary.');
+    Halt(1);
+  end;
+  ExecCmdCapture('chmod +x "' + ActiveBin + '"', DummyOut);
   {$ENDIF}
 
   if FileExists(ActiveBin) then
@@ -2428,6 +3544,7 @@ begin
   WriteLn('  Starting BlaiseNotebook Native Server...');
   WriteLn('  URL:        ', Url);
   WriteLn('  WebSocket:  ws://localhost:', IntToStr(TargetPort), '/ws');
+  WriteLn('  Workspace:  ', GetCurrentDir);
   WriteLn('======================================================================');
   WriteLn('');
 
@@ -2442,12 +3559,12 @@ begin
     {$ENDIF}
   {$ENDIF}
 
-  // 5. Run native server with selected free port
+  // 5. Run native server with selected free port and user workspace context
   ExtraArgs := ' --port ' + IntToStr(TargetPort);
   if FileExists(ServerBin) then
-    ExecCmdInteractive('"' + ServerBin + '"' + ExtraArgs, ServerDir)
+    ExecCmdInteractiveWithEnv('"' + ServerBin + '"' + ExtraArgs, ServerDir, 'BLAISE_USER_CWD', GetCurrentDir)
   else if FindBvExecutable(BvExe, BvDesc) then
-    ExecCmdInteractive('"' + BvExe + '" mormot run' + ExtraArgs, FrontendDir)
+    ExecCmdInteractiveWithEnv('"' + BvExe + '" mormot run' + ExtraArgs, FrontendDir, 'BLAISE_USER_CWD', GetCurrentDir)
   else
   begin
     WriteLn('  [ERROR] Server binary not found: ', ServerBin);
@@ -2496,36 +3613,29 @@ begin
 end;
 
 // =====================================================================
-//  3. GIT AUTO-UPDATER (bvnb self-update) & CHANNEL MANAGER (bvnb channel)
+//  3. UPDATER (bvnb self-update) & CHANNEL MANAGER (bvnb channel)
+//     Single-branch model (`main`) + GitHub Releases (`stable` | `nightly`)
 // =====================================================================
 
 procedure CmdSelfUpdate;
 var
-  RepoDir, CurBranch, TargetBranch, GitVer, GitStatusOut, FilteredStatus, LineStr, FetchOut: string;
+  RepoDir, CurBranch, TargetBranch, ActiveChannel, TargetChannel, GitVer, GitStatusOut, FilteredStatus, LineStr, FetchOut: string;
   DiffOut, BehindOut, AheadOut, CheckoutOut, PullOut, FpcExe, FpcVer, FpcSource: string;
-  BinDir, CompCmd, CompOut, TargetBin, MoveCmd, DummyOut, NewBin: string;
+  BinDir, CompCmd, CompOut, TargetBin, MoveCmd, DummyOut, NewBin, InstScript, ErrMsg: string;
+  RepoSlug, LocalVer, RemoteTag, CleanRemote: string;
   DiffList: TStringList;
-  CheckOnly, ForceUpdate, NeedRecompile, HadLocalBinMod: Boolean;
-  i: Integer;
+  CheckOnly, ForceUpdate, FromSource, BinaryMode, NightlyFlag, HasGitRepo, NeedRecompile, HadLocalBinMod: Boolean;
+  i, InstRc: Integer;
 begin
   RepoDir := GetRepoRoot;
-
-  if not (ExecCmdCapture('git --version', GitVer) and (Pos('git version', GitVer) > 0)) then
-  begin
-    WriteLn('  [ERROR] Git was not detected on this system. Install from https://git-scm.com/');
-    Halt(1);
-  end;
-
-  if not DirectoryExists(RepoDir + DirectorySeparator + '.git') then
-  begin
-    WriteLn('  [ERROR] The BlaiseNotebook directory is not a Git repository: ', RepoDir);
-    WriteLn('          Clone with: git clone https://github.com/affonsoelias/BlaiseNotebook.git');
-    Halt(1);
-  end;
-
+  HasGitRepo := DirectoryExists(RepoDir + DirectorySeparator + '.git');
+  ActiveChannel := GetConfiguredChannel;
+  TargetChannel := ActiveChannel;
   CheckOnly := False;
   ForceUpdate := False;
-  TargetBranch := '';
+  FromSource := False;
+  BinaryMode := False;
+  NightlyFlag := False;
 
   for i := 2 to ParamCount do
   begin
@@ -2533,49 +3643,152 @@ begin
       CheckOnly := True
     else if (ParamStr(i) = '--force') or (ParamStr(i) = '-f') then
       ForceUpdate := True
+    else if ParamStr(i) = '--from-source' then
+      FromSource := True
+    else if ParamStr(i) = '--binary' then
+      BinaryMode := True
+    else if ParamStr(i) = '--nightly' then
+    begin
+      NightlyFlag := True;
+      TargetChannel := 'nightly';
+    end
     else if Copy(ParamStr(i), 1, 10) = '--channel=' then
-      TargetBranch := LowerCase(Trim(Copy(ParamStr(i), 11, MaxInt)))
-    else if Copy(ParamStr(i), 1, 9) = '--branch=' then
-      TargetBranch := LowerCase(Trim(Copy(ParamStr(i), 10, MaxInt)))
+    begin
+      TargetChannel := NormalizeChannelName(Copy(ParamStr(i), 11, MaxInt));
+      if TargetChannel = '' then
+      begin
+        WriteLn('  [ERROR] Unknown channel. Choose "stable" or "nightly".');
+        Halt(1);
+      end;
+      if TargetChannel = 'nightly' then NightlyFlag := True;
+    end
     else if (ParamStr(i) = '-h') or (ParamStr(i) = '--help') then
     begin
       WriteLn('');
-      WriteLn('  BlaiseNotebook Git Auto-Updater');
+      WriteLn('  BlaiseNotebook Updater (Single-Branch main + GitHub Releases)');
       WriteLn('  Usage: bvnb self-update [options]');
       WriteLn('');
       WriteLn('  Options:');
-      WriteLn('    --check              Check for GitHub updates without applying');
-      WriteLn('    --force, -f          Force update and reset uncommitted local files');
-      WriteLn('    --channel=<name>     Switch to channel (main | develop)');
-      WriteLn('    --branch=<name>      Alias for --channel');
+      WriteLn('    --check              Check for updates without applying');
+      WriteLn('    --binary             Check/install prebuilt GitHub Release binary');
+      WriteLn('    --nightly            Use the nightly pre-release channel (main)');
+      WriteLn('    --channel=<name>     Select channel (stable | nightly)');
+      WriteLn('    --from-source        Sync from origin/main and rebuild locally');
+      WriteLn('    --force, -f          Reset uncommitted tracked files before syncing');
       WriteLn('    -h, --help           Show this help message');
       WriteLn('');
       Halt(0);
     end;
   end;
 
-  ExecCmdCapture('git -C "' + RepoDir + '" rev-parse --abbrev-ref HEAD', CurBranch);
-  CurBranch := Trim(CurBranch);
-  if TargetBranch = '' then
-    TargetBranch := CurBranch;
-
-  if (TargetBranch <> 'main') and (TargetBranch <> 'develop') then
+  if TargetChannel <> ActiveChannel then
   begin
-    WriteLn('  [ERROR] Unknown channel: "', TargetBranch, '". Choose "main" or "develop".');
+    if not SetConfiguredChannel(TargetChannel, ErrMsg) then
+    begin
+      WriteLn('  [WARNING] Could not persist channel: ', ErrMsg);
+    end;
+  end;
+
+  // Standalone release install or explicit --binary mode: check/install GitHub Release
+  if ((not HasGitRepo) and (not FromSource)) or BinaryMode then
+  begin
+    RepoSlug := GetUpgradeRepo;
+    LocalVer := GetCliVersion;
+    WriteLn('');
+    WriteLn('======================================================================');
+    WriteLn('  BlaiseNotebook Release Updater (bvnb self-update)');
+    WriteLn('======================================================================');
+    WriteLn('  Install Root:     ', RepoDir);
+    WriteLn('  Repository:       ', RepoSlug);
+    WriteLn('  Current Version:  v', LocalVer);
+    WriteLn('  Release Channel:  ', TargetChannel);
+    WriteLn('======================================================================');
+
+    if FetchLatestReleaseTag(RepoSlug, NightlyFlag or (TargetChannel = 'nightly'), RemoteTag, ErrMsg) then
+    begin
+      CleanRemote := RemoteTag;
+      if (Length(CleanRemote) > 0) and (UpCase(CleanRemote[1]) = 'V') then
+        Delete(CleanRemote, 1, 1);
+      WriteLn('  Latest Release:   ', RemoteTag);
+      if CheckOnly then
+      begin
+        if (TargetChannel = 'stable') and (CleanRemote = LocalVer) then
+          WriteLn('  [v] BlaiseNotebook is already up to date (v', LocalVer, ').')
+        else
+          WriteLn('  [+] Update available: v', LocalVer, ' -> ', RemoteTag, ' (run "bvnb self-update --binary").');
+        WriteLn('======================================================================');
+        WriteLn('');
+        Exit;
+      end;
+    end
+    else
+    begin
+      WriteLn('  [INFO] ', ErrMsg);
+      if CheckOnly then
+      begin
+        WriteLn('======================================================================');
+        WriteLn('');
+        Exit;
+      end;
+    end;
+
+    {$IFDEF WINDOWS}
+    InstScript := RepoDir + DirectorySeparator + 'scripts' + DirectorySeparator + 'install.ps1';
+    if FileExists(InstScript) then
+    begin
+      if NightlyFlag or (TargetChannel = 'nightly') then
+        InstRc := ExecCmdInteractive('powershell -NoProfile -ExecutionPolicy Bypass -File "' + InstScript + '" -Channel nightly', RepoDir)
+      else
+        InstRc := ExecCmdInteractive('powershell -NoProfile -ExecutionPolicy Bypass -File "' + InstScript + '" -Channel stable', RepoDir);
+      Halt(InstRc);
+    end
+    else
+      WriteLn('  [INFO] Run: irm https://raw.githubusercontent.com/' + RepoSlug + '/main/scripts/install.ps1 | iex');
+    {$ELSE}
+    InstScript := RepoDir + DirectorySeparator + 'scripts' + DirectorySeparator + 'install.sh';
+    if FileExists(InstScript) then
+    begin
+      if NightlyFlag or (TargetChannel = 'nightly') then
+        InstRc := ExecCmdInteractive('bash "' + InstScript + '" --channel=nightly', RepoDir)
+      else
+        InstRc := ExecCmdInteractive('bash "' + InstScript + '" --channel=stable', RepoDir);
+      Halt(InstRc);
+    end
+    else
+      WriteLn('  [INFO] Run: curl -fsSL https://raw.githubusercontent.com/' + RepoSlug + '/main/scripts/install.sh | bash');
+    {$ENDIF}
+    Exit;
+  end;
+
+  if not (ExecCmdCapture('git --version', GitVer) and (Pos('git version', GitVer) > 0)) then
+  begin
+    WriteLn('  [ERROR] Git was not detected on this system. Install from https://git-scm.com/');
     Halt(1);
   end;
 
+  if not HasGitRepo then
+  begin
+    WriteLn('  [ERROR] --from-source requires a Git clone of BlaiseNotebook: ', RepoDir);
+    WriteLn('          Clone with: git clone https://github.com/affonsoelias/BlaiseNotebook.git');
+    Halt(1);
+  end;
+
+  ExecCmdCapture('git -C "' + RepoDir + '" rev-parse --abbrev-ref HEAD', CurBranch);
+  CurBranch := Trim(CurBranch);
+  // Single-branch workflow: always sync against origin/main
+  TargetBranch := 'main';
+
   WriteLn('');
   WriteLn('======================================================================');
-  WriteLn('  BlaiseNotebook Auto-Updater (bvnb self-update)');
+  WriteLn('  BlaiseNotebook Source Updater (bvnb self-update)');
   WriteLn('======================================================================');
   WriteLn('  Project Root:     ', RepoDir);
-  WriteLn('  Current Channel:  ', CurBranch);
-  WriteLn('  Target Channel:   ', TargetBranch);
+  WriteLn('  Git Branch:       ', CurBranch, ' -> origin/', TargetBranch);
+  WriteLn('  Release Channel:  ', TargetChannel);
   if CheckOnly then
     WriteLn('  Mode:             CHECK ONLY (--check)')
   else
-    WriteLn('  Mode:             SYNC, UPDATE & REBUILD');
+    WriteLn('  Mode:             SYNC FROM origin/main & REBUILD');
   WriteLn('======================================================================');
   WriteLn('');
 
@@ -2590,7 +3803,6 @@ begin
     begin
       LineStr := StringReplace(Trim(DiffList[i]), '\', '/', [rfReplaceAll]);
       if LineStr = '' then Continue;
-      // Untracked (??) or ignored (!!) files are not uncommitted tracked modifications
       if (Copy(LineStr, 1, 2) = '??') or (Copy(LineStr, 1, 2) = '!!') then
         Continue;
       if (Pos('bin/bvnb', LineStr) > 0) or
@@ -2637,27 +3849,18 @@ begin
   BehindOut := Trim(BehindOut);
   AheadOut := Trim(AheadOut);
 
-  if TargetBranch = CurBranch then
+  if (BehindOut = '0') or (BehindOut = '') then
   begin
-    if (BehindOut = '0') or (BehindOut = '') then
-    begin
-      WriteLn('  [v] BlaiseNotebook is already up to date with GitHub (' + TargetBranch + ').');
-      if (AheadOut <> '0') and (AheadOut <> '') then
-        WriteLn('      (Local branch has ' + AheadOut + ' unpushed commit(s) ahead of origin/' + TargetBranch + ')');
-      WriteLn('======================================================================');
-      WriteLn('');
-      Exit;
-    end;
-    ExecCmdCapture('git -C "' + RepoDir + '" diff --name-only HEAD...origin/' + TargetBranch, DiffOut);
-  end
-  else
-  begin
-    ExecCmdCapture('git -C "' + RepoDir + '" diff --name-only HEAD origin/' + TargetBranch, DiffOut);
+    WriteLn('  [v] BlaiseNotebook is already up to date with origin/main.');
+    if (AheadOut <> '0') and (AheadOut <> '') then
+      WriteLn('      (Local branch has ' + AheadOut + ' unpushed commit(s) ahead of origin/main)');
+    WriteLn('======================================================================');
+    WriteLn('');
+    Exit;
   end;
+  ExecCmdCapture('git -C "' + RepoDir + '" diff --name-only HEAD...origin/' + TargetBranch, DiffOut);
 
-  if (BehindOut <> '0') and (BehindOut <> '') then
-    WriteLn('  [+] New commits found on GitHub: ', BehindOut);
-
+  WriteLn('  [+] New commits found on origin/main: ', BehindOut);
   WriteLn('  [+] Modified files on GitHub:');
   DiffList := TStringList.Create;
   try
@@ -2682,47 +3885,55 @@ begin
   begin
     BinDir := RepoDir + DirectorySeparator + 'bin';
     {$IFDEF WINDOWS}
-    MoveCmd := 'cmd.exe /c cd /d "' + BinDir + '" && move /y bvnb.exe bvnb_old.exe > nul 2>&1';
-    ExecCmdCapture(MoveCmd, DummyOut);
+    if FileExists(BinDir + DirectorySeparator + 'bvnb_old.exe') then
+      DeleteFile(BinDir + DirectorySeparator + 'bvnb_old.exe');
+    RenameFile(BinDir + DirectorySeparator + 'bvnb.exe', BinDir + DirectorySeparator + 'bvnb_old.exe');
     {$ENDIF}
     ExecCmdCapture('git -C "' + RepoDir + '" checkout -- bin/bvnb bin/bvnb.exe bin/bvnb.o', DummyOut);
   end;
 
-  if TargetBranch <> CurBranch then
+  if CurBranch <> TargetBranch then
   begin
-    WriteLn('  [+] Switching channel: ' + CurBranch + ' -> ' + TargetBranch + '...');
+    WriteLn('  [+] Switching branch: ' + CurBranch + ' -> ' + TargetBranch + '...');
     ExecCmdCapture('git -C "' + RepoDir + '" checkout ' + TargetBranch, CheckoutOut);
   end;
 
-  WriteLn('  [+] Synchronizing files (git pull origin ' + TargetBranch + ')...');
-  ExecCmdCapture('git -C "' + RepoDir + '" pull origin ' + TargetBranch, PullOut);
+  WriteLn('  [+] Synchronizing files (git pull --ff-only origin ' + TargetBranch + ')...');
+  ExecCmdCapture('git -C "' + RepoDir + '" pull --ff-only origin ' + TargetBranch, PullOut);
 
-    // Persistent backup of active binary before recompile
+  // Persistent backup of active binary before recompile
   BinDir := RepoDir + DirectorySeparator + 'bin';
   {$IFDEF WINDOWS}
-  ExecCmdCapture('cmd.exe /c cd /d "' + BinDir + '" && if exist bvnb.exe copy /y bvnb.exe bvnb.bak.exe > nul 2>&1', DummyOut);
+  if FileExists(BinDir + DirectorySeparator + 'bvnb.exe') then
+    CopyFileSimple(BinDir + DirectorySeparator + 'bvnb.exe', BinDir + DirectorySeparator + 'bvnb.bak.exe');
   {$ELSE}
-  ExecCmdCapture('cd "' + BinDir + '" && if [ -f bvnb ]; then cp -f bvnb bvnb.bak 2>/dev/null; fi', DummyOut);
+  if FileExists(BinDir + DirectorySeparator + 'bvnb') then
+    CopyFileSimple(BinDir + DirectorySeparator + 'bvnb', BinDir + DirectorySeparator + 'bvnb.bak');
   {$ENDIF}
 
-  NeedRecompile := (TargetBranch <> CurBranch) or (Pos('bin/bvnb.pas', DiffOut) > 0) or (Pos('bin\bvnb.pas', DiffOut) > 0) or HadLocalBinMod or ForceUpdate;
+  NeedRecompile := (Pos('bin/bvnb.pas', DiffOut) > 0) or (Pos('bin\bvnb.pas', DiffOut) > 0) or HadLocalBinMod or ForceUpdate;
   if NeedRecompile and FindFPCExecutable(FpcExe, FpcVer, FpcSource) then
   begin
     WriteLn('  [BUILD] Recompiling bvnb CLI binary with Free Pascal...');
     {$IFDEF WINDOWS}
-    NewBin := BinDir + DirectorySeparator + 'bvnb.new.exe';
-    CompCmd := 'cmd.exe /c cd /d "' + BinDir + '" && "' + FpcExe + '" -MObjFPC -Sh -o"bvnb.new.exe" bvnb.pas';
+    NewBin := BinDir + DirectorySeparator + 'bvnb_new.exe';
+    if FileExists(NewBin) then DeleteFile(NewBin);
+    CompCmd := 'cd /d "' + BinDir + '" && "' + FpcExe + '" -MObjFPC -Sh -O2 -obvnb_new.exe bvnb.pas';
     ExecCmdCapture(CompCmd, CompOut);
     if FileExists(NewBin) then
     begin
-      // Safe Windows binary swap: move running exe to old, move new to active
-      ExecCmdCapture('cmd.exe /c cd /d "' + BinDir + '" && move /y bvnb.exe bvnb.old.exe > nul 2>&1 && move /y bvnb.new.exe bvnb.exe > nul 2>&1', DummyOut);
-      WriteLn('  [SUCCESS] CLI binary bvnb.exe recompiled successfully!');
+      if FileExists(BinDir + DirectorySeparator + 'bvnb.old.exe') then
+        DeleteFile(BinDir + DirectorySeparator + 'bvnb.old.exe');
+      if RenameFile(BinDir + DirectorySeparator + 'bvnb.exe', BinDir + DirectorySeparator + 'bvnb.old.exe') and
+         RenameFile(NewBin, BinDir + DirectorySeparator + 'bvnb.exe') then
+        WriteLn('  [SUCCESS] CLI binary bvnb.exe recompiled successfully!')
+      else
+        WriteLn('  [WARNING] Failed to swap compiled binary into bin\bvnb.exe.');
     end
     else
       WriteLn('  [WARNING] Recompilation output: ' + CompOut);
     {$ELSE}
-    CompCmd := 'cd "' + BinDir + '" && "' + FpcExe + '" -MObjFPC -Sh bvnb.pas && chmod +x bvnb';
+    CompCmd := 'cd "' + BinDir + '" && "' + FpcExe + '" -MObjFPC -Sh -O2 -obvnb bvnb.pas && chmod +x bvnb';
     ExecCmdCapture(CompCmd, CompOut);
     TargetBin := BinDir + DirectorySeparator + 'bvnb';
     if FileExists(TargetBin) then
@@ -2730,27 +3941,20 @@ begin
     {$ENDIF}
   end;
 
-  // Rebuild Frontend + Server after pulling updates
   CmdBuild;
 
   WriteLn('======================================================================');
-  WriteLn('  [v] BlaiseNotebook successfully updated on channel "' + TargetBranch + '"!');
+  WriteLn('  [v] BlaiseNotebook successfully updated from origin/main!');
   WriteLn('======================================================================');
   WriteLn('');
 end;
 
 procedure CmdChannel;
 var
-  RepoDir, CurBranch, ShortHash, RemoteUrl, SubCmd, TargetBranch: string;
+  RepoDir, CurBranch, ShortHash, RemoteUrl, SubCmd, RawTarget, TargetChannel, ActiveChannel, ErrMsg: string;
 begin
   RepoDir := GetRepoRoot;
-
-  if not DirectoryExists(RepoDir + DirectorySeparator + '.git') then
-  begin
-    WriteLn('  [ERROR] The BlaiseNotebook directory is not a Git repository.');
-    Halt(1);
-  end;
-
+  ActiveChannel := GetConfiguredChannel;
   SubCmd := '';
   if ParamCount >= 2 then
     SubCmd := LowerCase(Trim(ParamStr(2)));
@@ -2759,79 +3963,90 @@ begin
   begin
     if ParamCount < 3 then
     begin
-      WriteLn('Usage: bvnb channel use <main|develop>');
+      WriteLn('Usage: bvnb channel <stable|nightly>');
       Halt(1);
     end;
-    TargetBranch := LowerCase(Trim(ParamStr(3)));
-    if (TargetBranch <> 'main') and (TargetBranch <> 'develop') then
+    RawTarget := Trim(ParamStr(3));
+  end
+  else
+    RawTarget := SubCmd;
+
+  if RawTarget <> '' then
+  begin
+    TargetChannel := NormalizeChannelName(RawTarget);
+    if TargetChannel = '' then
     begin
-      WriteLn('  [ERROR] Invalid channel: "', TargetBranch, '". Choose "main" or "develop".');
+      WriteLn('  [ERROR] Invalid channel: "', RawTarget, '". Choose "stable" or "nightly".');
       Halt(1);
     end;
 
-    WriteLn('Switching to channel "' + TargetBranch + '"...');
-    ExecCmdCapture('git -C "' + RepoDir + '" checkout ' + TargetBranch, SubCmd);
-    CmdSelfUpdate;
+    if (LowerCase(RawTarget) = 'main') or (LowerCase(RawTarget) = 'develop') or (LowerCase(RawTarget) = 'dev') then
+      WriteLn('  [NOTE] BlaiseNotebook uses a single "main" branch + GitHub Releases. Mapping "', RawTarget, '" -> "', TargetChannel, '".');
+
+    if not SetConfiguredChannel(TargetChannel, ErrMsg) then
+    begin
+      WriteLn('  [ERROR] Failed to update channel config: ', ErrMsg);
+      Halt(1);
+    end;
+
+    WriteLn('  [v] Release channel set to "' + TargetChannel + '" (' + GetConfigFilePath + ').');
+    WriteLn('      Run "bvnb self-update" to update on this channel.');
+    Exit;
+  end;
+
+  WriteLn('');
+  WriteLn('======================================================================');
+  WriteLn('  BlaiseNotebook Release Channels (Single-Branch main)');
+  WriteLn('======================================================================');
+  WriteLn('  CLI Version:      v', GetCliVersion);
+  WriteLn('  Config File:      ', GetConfigFilePath);
+  if DirectoryExists(RepoDir + DirectorySeparator + '.git') then
+  begin
+    ExecCmdCapture('git -C "' + RepoDir + '" rev-parse --abbrev-ref HEAD', CurBranch);
+    ExecCmdCapture('git -C "' + RepoDir + '" rev-parse --short HEAD', ShortHash);
+    ExecCmdCapture('git -C "' + RepoDir + '" remote get-url origin', RemoteUrl);
+    WriteLn('  Repository:       ', Trim(RemoteUrl));
+    WriteLn('  Git Branch:       ', Trim(CurBranch), ' (Commit: ', Trim(ShortHash), ')');
+  end;
+  WriteLn('');
+  WriteLn('  Available Release Channels:');
+  if ActiveChannel = 'nightly' then
+  begin
+    WriteLn('      stable     [Available] Latest official GitHub Release (v*.*.*)');
+    WriteLn('    * nightly    [ACTIVE] Weekly pre-release built from main');
   end
   else
   begin
-    ExecCmdCapture('git -C "' + RepoDir + '" rev-parse --abbrev-ref HEAD', CurBranch);
-    CurBranch := Trim(CurBranch);
-    ExecCmdCapture('git -C "' + RepoDir + '" rev-parse --short HEAD', ShortHash);
-    ExecCmdCapture('git -C "' + RepoDir + '" remote get-url origin', RemoteUrl);
-
-    WriteLn('');
-    WriteLn('======================================================================');
-    WriteLn('  BlaiseNotebook Repository Channels (Git)');
-    WriteLn('======================================================================');
-    WriteLn('  Repository:       ', RemoteUrl);
-    WriteLn('  Project Root:     ', RepoDir);
-    WriteLn('');
-    WriteLn('  Available Channels:');
-    if CurBranch = 'main' then
-    begin
-      WriteLn('    * main       [ACTIVE] Stable release channel (End user / Production)');
-      WriteLn('      develop    [Available] Development channel (Contributors / Bleeding-edge)');
-    end
-    else if CurBranch = 'develop' then
-    begin
-      WriteLn('      main       [Available] Stable release channel (End user / Production)');
-      WriteLn('    * develop    [ACTIVE] Development channel (Contributors / Bleeding-edge)');
-    end
-    else
-    begin
-      WriteLn('    * ' + CurBranch + ' [ACTIVE - Custom]');
-      WriteLn('      main       [Available] Stable release channel');
-      WriteLn('      develop    [Available] Development channel');
-    end;
-    WriteLn('');
-    WriteLn('  Current Commit:   ', ShortHash, ' (on ', CurBranch, ')');
-    WriteLn('');
-    WriteLn('  Commands:');
-    WriteLn('    bvnb channel use main       Switch to stable release channel');
-    WriteLn('    bvnb channel use develop    Switch to development channel');
-    WriteLn('    bvnb self-update --check    Check if updates are available on GitHub');
-    WriteLn('======================================================================');
-    WriteLn('');
+    WriteLn('    * stable     [ACTIVE] Latest official GitHub Release (v*.*.*)');
+    WriteLn('      nightly    [Available] Weekly pre-release built from main');
   end;
+  WriteLn('');
+  WriteLn('  Commands:');
+  WriteLn('    bvnb channel stable            Switch to stable GitHub Releases');
+  WriteLn('    bvnb channel nightly           Switch to weekly nightly pre-releases');
+  WriteLn('    bvnb self-update --check       Check for updates on origin/main');
+  WriteLn('    bvnb self-update --from-source Sync from origin/main and rebuild');
+  WriteLn('======================================================================');
+  WriteLn('');
 end;
 
 procedure ShowHelp;
 begin
   WriteLn('');
   WriteLn('======================================================================');
-  WriteLn('  BlaiseNotebook CLI (bvnb v' + BVNB_VERSION + ') - Scientific Computing in Pascal');
+  WriteLn('  BlaiseNotebook CLI (bvnb v' + GetCliVersion + ') - Scientific Computing in Pascal');
   WriteLn('======================================================================');
   WriteLn('  Usage: bvnb <command> [options]');
   WriteLn('');
-  WriteLn('  # === Diagnostics & Git Auto-Updater ===');
+  WriteLn('  # === Diagnostics, Channels & Updater ===');
   WriteLn('  bvnb doctor                  Diagnoses environment (Git, FPC, bv, Python, NumPy, Pandas, Sklearn)');
-  WriteLn('  bvnb self-update [--check]   Syncs & rebuilds BlaiseNotebook directly from GitHub via Git (--force)');
-  WriteLn('  bvnb channel [use <name>]    Inspects or switches repository branch (main | develop)');
+  WriteLn('  bvnb --version               Prints CLI version and active release channel');
+  WriteLn('  bvnb channel [stable|nightly] Views or switches active release channel');
+  WriteLn('  bvnb self-update [--check]   Updates via GitHub Releases or origin/main (--binary, --nightly, --from-source)');
   WriteLn('  bvnb rollback                Restores previous working CLI binary from persistent backup');
   WriteLn('  # === Package & Tool Management ===');
-  WriteLn('  bvnb pkg <list|search|info|install|remove|create>   Manages computational packages (alias: lib)');
-  WriteLn('  bvnb tools <list|search|info|run|install|create>    Manages auxiliary workflow tools (alias: tool)');
+  WriteLn('  bvnb pkg <list|search|info|install|audit|remove|create>   Manages packages (alias: lib)');
+  WriteLn('  bvnb tools <list|search|info|run|install|audit|create>    Manages tools (alias: tool)');
   WriteLn('');
   WriteLn('  # === Build, Execution & Process Management ===');
   WriteLn('  bvnb build                   Compiles Frontend SPA + Native mORMot 2 Server');
@@ -2846,6 +4061,7 @@ end;
 var
   Cmd: string;
 begin
+  CleanupStaleOldBinary;
   if ParamCount = 0 then
   begin
     ShowHelp;
@@ -2853,7 +4069,9 @@ begin
   end;
 
   Cmd := LowerCase(Trim(ParamStr(1)));
-  if (Cmd = 'doctor') or (Cmd = 'doc-env') then
+  if (Cmd = '--version') or (Cmd = '-v') or (Cmd = 'version') then
+    WriteLn('BlaiseNotebook CLI (bvnb) v', GetCliVersion, ' (channel: ', GetConfiguredChannel, ')')
+  else if (Cmd = 'doctor') or (Cmd = 'doc-env') then
     CmdDoctor
   else if (Cmd = 'self-update') or (Cmd = 'selfupdate') or (Cmd = 'update') or (Cmd = 'upgrade') then
     CmdSelfUpdate

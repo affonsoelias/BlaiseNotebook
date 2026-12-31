@@ -1,0 +1,59 @@
+{
+  "metadata": {
+    "name": "demo_delsafe",
+    "framework": "BlaiseVue",
+    "engine": "Synopse mORMot 2 + Free Pascal + DelSafe (FPC backend) + Python",
+    "license": "Modified LGPL v2.1 with Static Linking Exception",
+    "version": "1.0.0"
+  },
+  "cells": [
+    {
+      "id": "cell_ds_intro",
+      "type": "markdown",
+      "source": "# 🛡️ BlaiseNotebook: Polyglot Object Pascal + DelSafe (FPC Backend)\n\nThis notebook demonstrates **optional DelSafe language support** running on top of the **Free Pascal** backend inside BlaiseNotebook.\n\n### How it works:\n- DelSafe cells are transpiled via `delsafec emit pascal` and compiled with the **same Free Pascal (`fpc`) compiler**, **SHA-1 cache**, and **`@@BLAISE_PAYLOAD@@:`** visualizer used by Object Pascal cells.\n- The core module **`blaise_nb.dels`** is imported automatically in snippet cells and provides zero-JSON vector/stats/chart helpers (`VecMean`, `VecStdDev`, `VecLinearRegression`, `ShowPairsTable`, `PlotBar`, `PlotLine`, `PlotArea`, `PlotPie`, `PlotScatter`) and ergonomic `NbDataFrame` handles for the shared Python daemon.\n- **Cross-language state:** Pascal and DelSafe cells share the exact same persistent Python daemon (`localhost:9099`), so DataFrames created in Pascal are immediately accessible from DelSafe.\n\n> 💡 **Tip:** Press `Shift + Enter` on each cell below in order!",
+      "execution_count": 0,
+      "status": "idle",
+      "execution_time_ms": 0,
+      "outputs": []
+    },
+    {
+      "id": "cell_ds_native",
+      "type": "code",
+      "language": "delsafe",
+      "source": "// 1. Native memory-safe computation & zero-JSON Chart.js/DataGrid Pro output\nlet labels: array of String := [\"Q1\", \"Q2\", \"Q3\", \"Q4\", \"Q5\"];\nlet xs := VecRange(5, 1.0, 1.0);\nlet ys: array of Float64 := [18.5, 24.0, 31.2, 27.8, 39.5];\nlet fit := VecLinearRegression(borrow xs, borrow ys);\n\nPrintLn(\"=== Native DelSafe Computation (FPC Backend) ===\");\nPrintLn(\"Total: %.2f | Mean: %.2f | StdDev: %.2f\", VecSum(borrow ys), VecMean(borrow ys), VecStdDev(borrow ys));\nPrintLn(\"Linear Fit: slope=%.3f | intercept=%.3f | R^2=%.4f\", fit.slope, fit.intercept, fit.r2);\n\nShowPairsTable(\"Quarterly Performance (DelSafe)\", \"Period\", \"Score\", borrow labels, borrow ys);\nPlotBar(\"Quarterly Performance (DelSafe -> Chart.js)\", \"Score\", borrow labels, borrow ys);",
+      "execution_count": 0,
+      "status": "idle",
+      "execution_time_ms": 0,
+      "outputs": []
+    },
+    {
+      "id": "cell_ds_md_bridge",
+      "type": "markdown",
+      "source": "## 🔄 Cross-Language Workflow: Pascal → Shared Python Daemon → DelSafe\n\nCell 2 creates a Pandas DataFrame named `shared_metrics` using **Object Pascal (`TPyDataFrame`)**.  \nCell 3 attaches to `shared_metrics` with `DfAttach(...)`, inspects summary stats, and plots it directly from **DelSafe**!",
+      "execution_count": 0,
+      "status": "idle",
+      "execution_time_ms": 0,
+      "outputs": []
+    },
+    {
+      "id": "cell_ds_pascal_producer",
+      "type": "code",
+      "language": "pascal",
+      "source": "// 2. Producer cell in Object Pascal: creates shared_metrics in the Python daemon\nvar\n  DF: TPyDataFrame;\nbegin\n  Writeln('=== Object Pascal Producer Cell ===');\n  DF := TPyDataFrame.Create('shared_metrics');\n  DF.AddColumn('Month', ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun']);\n  DF.AddColumn('RevenueK', [42.0, 48.5, 55.2, 61.8, 70.4, 82.0]);\n  DF.AddColumn('Orders', [120, 145, 162, 180, 210, 248]);\n  Writeln(Format('Created shared_metrics: %d rows x %d cols', [DF.RowCount, DF.ColumnCount]));\nend;",
+      "execution_count": 0,
+      "status": "idle",
+      "execution_time_ms": 0,
+      "outputs": []
+    },
+    {
+      "id": "cell_ds_consumer",
+      "type": "code",
+      "language": "delsafe",
+      "source": "// 3. Consumer cell in DelSafe: inspects & plots shared_metrics created by Pascal\nPrintLn(\"=== DelSafe Consumer Cell (Shared Python Daemon) ===\");\nlet df := DfAttach(\"shared_metrics\");\nPrintLn(\"Rows: %d | Cols: %d | Mean RevenueK: %.2f | Total Orders: %.0f\",\n  DfRowCount(borrow df), DfColCount(borrow df), DfColMean(borrow df, \"RevenueK\"), DfColSum(borrow df, \"Orders\"));\nDfShowTable(borrow df, \"shared_metrics (Viewed from DelSafe)\", 10);\nDfPlotLine(borrow df, \"Month\", \"RevenueK\", \"Monthly Revenue Trend (DelSafe -> Chart.js)\");",
+      "execution_count": 0,
+      "status": "idle",
+      "execution_time_ms": 0,
+      "outputs": []
+    }
+  ]
+}

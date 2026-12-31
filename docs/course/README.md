@@ -52,5 +52,6 @@ You don't need to be a senior software architect! All you need is:
 Every snippet in this course can be copied and pasted directly into your BlaiseNotebook!
 - Want to start from scratch? Click **➕ Code** in your notebook toolbar and paste the snippet.
 - Prefer pre-made notebooks? Open any corresponding lesson file (`.bynb`) from the [`examples/`](../../examples/README.md) folder in the top toolbar: **📁 Project** -> **📂 Open Project (.bynb)**.
+- Curious about optional **DelSafe** cells? Check out [`examples/demo_delsafe.bynb`](../../examples/demo_delsafe.bynb) and the [Pascal & DelSafe Cell Guide](../user-guide/CELLS_PASCAL_DELSAFE.md).
 
 Let's begin! 👉 **[Start Track 1: Absolute Beginner](01_track_beginner.md)**

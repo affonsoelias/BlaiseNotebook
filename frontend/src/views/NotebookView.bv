@@ -1,19 +1,42 @@
 <template>
   <div class="notebook-view-page">
+    <notebook-drawer ref="projectDrawer"></notebook-drawer>
     <bv-notebook></bv-notebook>
   </div>
 </template>
 
-<script>
+<script uses="BlaiseNotebook">
   {
     NotebookView.bv - Primary View Hosting the BlaiseNotebook Interactive Canvas
-    Part of BlaiseNotebook Suite (Modified LGPL v2.1 with Linking Exception)
+    Pure Object Pascal (Zero asm)
   }
+
+  mounted:
+    begin
+      TBVNotebookBridge.RegisterMenuHandler(this, 'toggleDrawer');
+    end;
+
+  unmounted:
+    begin
+      TBVNotebookBridge.UnregisterMenuHandler(this);
+    end;
+
+  methods:
+    procedure toggleDrawer;
+    begin
+      TriggerRef(this, 'projectDrawer', 'toggle');
+    end;
 </script>
 
 <style>
   .notebook-view-page {
     width: 100%;
-    min-height: 100vh;
+    min-height: calc(100vh - 80px);
+    padding-bottom: 40px;
+  }
+  @media (max-width: 768px) {
+    .notebook-view-page {
+      padding-bottom: 75px;
+    }
   }
 </style>

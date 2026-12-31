@@ -26,7 +26,6 @@ uses
   Sockets,
   mormot.core.base,
   mormot.core.os,
-  ServerModels,
   ServerApp;
 
 function IsTcpPortAvailable(APort: Word): Boolean;
@@ -225,7 +224,7 @@ begin
   end;
 
   WriteLn('======================================================');
-  WriteLn('   BlaiseVue 3.5 Full-Stack - mORMot 2 Native Server  ');
+  WriteLn('   BlaiseNotebook Native Server (Synopse mORMot 2)    ');
   WriteLn('======================================================');
   WriteLn('[+] Engine:    Synopse mORMot 2 (Asynchronous HTTP/WS)');
   WriteLn('[+] Port:      ', Port);
@@ -235,7 +234,6 @@ begin
     WriteLn('[!] Static:    ', DistPath, ' (Directory not found yet, run: bvnb build)');
   WriteLn('[+] App URL:   http://localhost:', Port, '/');
   WriteLn('[+] REST API:  http://localhost:', Port, '/api/status');
-  WriteLn('               http://localhost:', Port, '/api/items');
   WriteLn('[+] WebSocket: ws://localhost:', Port, '/ws');
   WriteLn('------------------------------------------------------');
   WriteLn('Press [Enter] or Ctrl+C to terminate server...');

@@ -1,0 +1,103 @@
+<template>
+  <nav class="navbar">
+    <div class="navbar-brand-group">
+      <button class="drawer-btn" type="button" @click="onToggleMenu" title="Project Menu (Open, Save, Exit)">☰</button>
+      <span class="brand-icon">📐</span>
+      <strong class="brand">BlaiseNotebook</strong>
+    </div>
+
+    <div class="theme-switcher">
+      <button class="theme-toggle-btn" type="button" @click="onToggleTheme" :title="$theme.isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'">
+        <span b-if="$theme.isDark">☀️</span>
+        <span b-if="!$theme.isDark">🌙</span>
+      </button>
+    </div>
+
+    <span class="nav-msg">{{ subtitle }}</span>
+  </nav>
+</template>
+
+<script uses="BlaiseNotebook">
+  {
+    AppHeader.bv - Top Navigation Bar for BlaiseNotebook
+    Pure Object Pascal (Zero asm)
+  }
+
+  data:
+    subtitle: string = 'Data Science & AI in Object Pascal';
+
+  methods:
+    procedure onToggleMenu;
+    begin
+      TBVNotebookBridge.ToggleProjectMenu;
+    end;
+
+    procedure onToggleTheme;
+    begin
+      ThemeToggle;
+    end;
+</script>
+
+<style>
+  .navbar {
+    background: #0f172a;
+    padding: 10px 24px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+    border-bottom: 1px solid #1e293b;
+  }
+  .navbar-brand-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .brand-icon {
+    font-size: 24px;
+  }
+  .brand {
+    color: #10b981;
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: -0.3px;
+  }
+  .theme-switcher {
+    display: flex;
+    align-items: center;
+    margin-left: auto;
+  }
+  .theme-toggle-btn {
+    background: rgba(255,255,255,0.08);
+    color: #ecf0f1;
+    border: 1px solid rgba(255,255,255,0.2);
+    padding: 6px 12px;
+    font-size: 15px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+  }
+  .theme-toggle-btn:hover {
+    background: rgba(255,255,255,0.2);
+    border-color: #10b981;
+    transform: scale(1.05);
+  }
+  .drawer-btn {
+    background: rgba(255,255,255,0.12);
+    color: #ecf0f1;
+    border: 1px solid rgba(255,255,255,0.25);
+    border-radius: 4px;
+    padding: 5px 10px;
+    font-size: 16px;
+    cursor: pointer;
+    transition: background 0.2s;
+  }
+  .drawer-btn:hover {
+    background: rgba(255,255,255,0.25);
+  }
+  .nav-msg {
+    color: #94a3b8;
+    font-size: 12px;
+    margin-left: 12px;
+  }
+</style>

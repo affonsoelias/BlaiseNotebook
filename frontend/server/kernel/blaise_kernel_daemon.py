@@ -13,10 +13,73 @@ import sys
 import os
 import json
 import io
+import time
+import types
 import traceback
 import argparse
 import threading
 from http.server import HTTPServer, BaseHTTPRequestHandler
+
+_START_TIME = time.time()
+
+def _get_rss_mb():
+    """Returns current resident set size (RSS) memory usage in MB."""
+    try:
+        if sys.platform == 'win32':
+            import ctypes
+            from ctypes import wintypes
+
+            class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ('cb', wintypes.DWORD),
+                    ('PageFaultCount', wintypes.DWORD),
+                    ('PeakWorkingSetSize', ctypes.c_size_t),
+                    ('WorkingSetSize', ctypes.c_size_t),
+                    ('QuotaPeakPagedPoolUsage', ctypes.c_size_t),
+                    ('QuotaPagedPoolUsage', ctypes.c_size_t),
+                    ('QuotaPeakNonPagedPoolUsage', ctypes.c_size_t),
+                    ('QuotaNonPagedPoolUsage', ctypes.c_size_t),
+                    ('PagefileUsage', ctypes.c_size_t),
+                    ('PeakPagefileUsage', ctypes.c_size_t),
+                ]
+
+            pmc = PROCESS_MEMORY_COUNTERS()
+            pmc.cb = ctypes.sizeof(pmc)
+            kernel32 = ctypes.windll.kernel32
+            psapi = ctypes.windll.psapi
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESS_MEMORY_COUNTERS), wintypes.DWORD]
+            psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+            handle = kernel32.GetCurrentProcess()
+            if psapi.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
+                return round(pmc.WorkingSetSize / (1024.0 * 1024.0), 1)
+            return 0.0
+        else:
+            import resource
+            rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            if sys.platform == 'darwin':
+                return round(rss / (1024.0 * 1024.0), 1)
+            return round(rss / 1024.0, 1)
+    except Exception:
+        return 0.0
+
+def _get_session_counts():
+    """Returns (user_vars_count, dataframes_count) for the persistent session."""
+    user_vars = 0
+    dataframes = 0
+    try:
+        items = list(_SESSION_GLOBALS.items())
+        for name, val in items:
+            if name.startswith('_'):
+                continue
+            if isinstance(val, types.ModuleType):
+                continue
+            user_vars += 1
+            if type(val).__name__ == 'DataFrame':
+                dataframes += 1
+    except Exception:
+        pass
+    return user_vars, dataframes
 
 # In-memory persistent globals
 _SESSION_GLOBALS = {
@@ -72,6 +135,16 @@ class BlaiseKernelHandler(BaseHTTPRequestHandler):
                 'service': 'BlaiseKernelDaemon',
                 'python': sys.version,
                 'pid': os.getpid()
+            })
+        elif self.path == '/stats':
+            user_vars, dataframes = _get_session_counts()
+            self._send_json(200, {
+                'status': 'ok',
+                'pid': os.getpid(),
+                'uptime_s': int(max(0, time.time() - _START_TIME)),
+                'ram_mb': _get_rss_mb(),
+                'user_vars': user_vars,
+                'dataframes': dataframes
             })
         else:
             self._send_json(404, {'status': 'not_found', 'error': 'Unknown endpoint'})

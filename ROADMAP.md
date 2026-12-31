@@ -16,8 +16,8 @@ flowchart LR
     M3 --> M4["Milestone 4<br/><b>Frontend UX</b><br/><i>Completed</i>"]
     M4 --> M5["Milestone 5<br/><b>Dashboard View</b><br/><i>Completed</i>"]
     M5 --> M6["Milestone 6<br/><b>Editor DX & TOC</b><br/><i>Completed</i>"]
-    M6 --> M7["Milestone 7<br/><b>Widgets & 3D</b><br/><i>Planned</i>"]
-    M7 --> M8["Milestone 8<br/><b>Robustness & Export</b><br/><i>Planned</i>"]
+    M6 --> M7["Milestone 7<br/><b>Widgets, 3D & Profiler</b><br/><i>Completed</i>"]
+    M7 --> M8["Milestone 8<br/><b>Robustness & Export</b><br/><i>Completed</i>"]
 ```
 
 ---
@@ -138,12 +138,12 @@ flowchart LR
 #### 6.3 Cross-Platform Portability (Windows/Linux) & Official CLI (`bvnb`) ✅ COMPLETED
 - [x] **Removal of `Python4Lazarus` (`PythonEngine`) and Hardcoded Paths**: Eliminated hardcoded paths and the `Python4Lazarus` package dependency in `BlaisePyKernel.pas` and `uCodeRunner.pas`, keeping 100% of Python communication through the native HTTP JSON daemon (`TFPHttpClient`).
 - [x] **Cross-Platform FPC & Python Auto-Discovery (Windows, Linux & macOS)**: Dynamic detection of `fpc` and `python3`/`python` via the system `PATH` and environment variables (`LOCALAPPDATA`, `/usr/bin`, `/usr/local/bin`), allowing anyone to clone and build without manual configuration.
-- [x] **Official `bvnb` CLI — Diagnostics & Git Auto-Updater (`bin/bvnb.pas`)**:
-  - `bvnb doctor`: Full tooling diagnostics (`Git`, `FPC`, `Lazarus`, `bv`, `Python 3` and individual version checks for `numpy`, `pandas` and `scikit-learn`).
-  - `bvnb self-update [--check] [--channel=main|develop]`: Git-based auto-updater that syncs the official GitHub repository, recompiles `bvnb`, and rebuilds the frontend (`bv run build`) and server (`bv mormot build`).
-  - `bvnb channel [use <main|develop>]`: Inspect and quickly switch between the stable (`main`) and development (`develop`) channels.
-  - `bvnb build`, `bvnb run` and `bvnb setup-python`: Productivity commands to build everything, start the server and install scientific Python dependencies with a single command.
-- [x] **Official Documentation Update (`README.md` and `docs/GETTING_STARTED.md`)**: Step-by-step build guide for Windows and Linux and complete `bvnb` CLI command reference.
+- [x] **Official `bvnb` CLI — Diagnostics, Releases, Ecosystem & Updater (`bin/bvnb.pas`)**:
+  - `bvnb doctor` & `bvnb --version`: Full tooling diagnostics (`Git`, `FPC`, `Lazarus`, `bv`, optional `delsafec`, `Python 3`, `numpy`, `pandas`, `scikit-learn`) with standalone release portability.
+  - `bvnb self-update` & `bvnb channel [stable|nightly]`: Single-branch (`main`) GitHub Release updater (`stable` SemVer tags / weekly `nightly` pre-releases) plus `--from-source` sync and Windows-safe `bvnb rollback`.
+  - `bvnb pkg` / `bvnb tools`: Canonical `registry/index.json` ecosystem integration with SHA-256 verification, `bvnb.lock` pinning, and `audit` commands.
+  - `bvnb build`, `bvnb run`, `bvnb kill` and `bvnb setup-python`: Build, serving, port cleanup, and scientific Python setup commands.
+- [x] **Official Documentation Update (`README.md` and `docs/user-guide/GETTING_STARTED.md`)**: Step-by-step build guide for Windows and Linux and complete `bvnb` CLI command reference.
 
 #### 6.4 Automatic Table of Contents (Outline / TOC) ✅ COMPLETED
 - [x] **Collapsible Side Panel**: Side drawer that automatically extracts Markdown headings (`#`, `##`, `###`) from the notebook.
@@ -152,39 +152,48 @@ flowchart LR
 #### 6.5 Snippets & Code Recipes Catalog ✅ COMPLETED
 - [x] **Quick Template Insertion Menu**: Toolbar modal to insert ready-made recipes (e.g. *Load CSV & Summary*, *Train/Test Split with Random Forest*, *Histogram + BoxPlot*).
 
----
-
-### Milestone 7: Advanced Visualizations & Interactive Widgets (Data Science Pro) 📋 PLANNED
-> **Goal:** Enhance data exploration with interactive visual controls, 3D representations, and automated data profiling.
-
-#### 7.1 Inline Interactive Widgets & Filters
-- [ ] **Reactive Visual Controls**: Numeric sliders, checkboxes and dropdowns insertable in cells that dynamically update execution parameters.
-- [ ] **Linked Auto-Re-execution**: Moving a slider automatically recalculates the linked cell's chart or table.
-
-#### 7.2 3D Charts & Geospatial Maps
-- [ ] **3D Surfaces & Scatter**: Interactive three-dimensional rendering via WebGL (Plotly / Three.js) for multivariate data.
-- [ ] **Interactive Geospatial Maps**: Visualization of geographic points (latitude/longitude), heatmaps and geographic clusters.
-
-#### 7.3 Automatic Data Profiler for DataFrames
-- [ ] **One-Click Exploratory Summary**: Button in the DataGrid Pro header showing a data quality overview: null counts, inferred types, summary statistics and distribution sparklines.
+#### 6.6 Optional DelSafe Language Support (FPC Backend) ✅ COMPLETED
+- [x] **Optional `delsafec` Auto-Discovery**: Detects `delsafec` via `BLAISE_DELSAFE_EXE`, system `PATH`, or sibling `../DelSafe/bin` in `uCodeRunner.pas` and reports it as optional in `bvnb doctor`.
+- [x] **Core DelSafe Notebook Module (`packages/core/blaise_nb.dels`)**: Exposes core outputs (`ShowText`, `ShowTable`, `ShowChart`, `ShowChartWithOptions`), native stats/regression (`VecSum`, `VecMean`, `VecMin`, `VecMax`, `VecVariance`, `VecStdDev`, `VecRange`, `VecLinearRegression`, `VecSummaryTable`), zero-JSON charts/tables (`ShowPairsTable`, `PlotBar`, `PlotLine`, `PlotArea`, `PlotPie`, `PlotScatter`), and ergonomic `NbDataFrame` handles (`Df*`, `PyRun`, `PyEval`, `PyReset`) for the shared Python daemon.
+- [x] **DelSafe → FPC Pipeline**: Transpiles `.dels` cells via `delsafec emit pascal --silent` (auto-wrapping idiomatic inline-`let` snippets and adjusting ANSI error line/gutter numbers) and reuses the existing FPC compiler, SHA-1 cache (keyed by language + source), and `@@BLAISE_PAYLOAD@@:` visualizer.
+- [x] **Polyglot Frontend & `.bynb` Support**: Adds cell language selector (`Pascal` / `DelSafe` / `Markdown`), DelSafe syntax highlighting, formatter, autocomplete, toolbar button, DelSafe recipes, backward-compatible `"language"` field in `.bynb`, and `examples/demo_delsafe.bynb`.
 
 ---
 
-### Milestone 8: Kernel Robustness, Monitoring & Production Export 📋 PLANNED
+### Milestone 7: Advanced Visualizations & Interactive Widgets (Data Science Pro) ✅ COMPLETED
+> **Goal:** Enhance data exploration with automated data profiling, interactive visual controls, and 3D representations.
+
+#### 7.1 Inline Interactive Widgets & Filters ✅ COMPLETED
+- [x] **Reactive Visual Controls**: `WidgetSlider`, `WidgetIntSlider`, `WidgetCheckbox`, `WidgetSelect`, and `WidgetText` for both **Object Pascal** (`BlaiseOutput.pas`) and **DelSafe** (`blaise_nb.dels`), rendered inline in `BvCell.bv` and visible in Dashboard View (with Light/Dark mode, Auto-run toggle, and Reset).
+- [x] **Zero-Recompilation Auto-Re-execution**: Widget values are passed at runtime via `BLAISE_PARAM_<KEY>` environment variables (`params` in WebSocket `execute_cell`) without altering the SHA-1 compilation cache — delivering ~31 ms re-execution on both Pascal and DelSafe binaries.
+
+#### 7.2 3D Charts & Geospatial Maps ✅ COMPLETED
+> **Architecture:** Heavy WebGL/mapping assets (Plotly / Leaflet) are **not** bundled into the core `BlaiseNotebook` repository. They live in **`BlaiseNotebook-ecosystem`** as optional `[Co-Official]` packages (`bvnb-plotly3d`, `bvnb-geo`) installed on demand via `bvnb pkg install` (SHA-256 verified + `bvnb.lock`), with a lightweight lazy renderer & `/pkg-assets/<pkg>/<file>` route inside `BlaiseNotebook`.
+- [x] **3D Surfaces & Scatter (`bvnb-plotly3d`)**: `BlaisePlotly3D.pas` + `blaise_plotly3d.dels` (`ShowPlotly3D`, `ShowScatter3D`, `ShowLine3D`, `ShowSurface3D`) rendered via lazy Plotly hook in `BvOutput.bv`.
+- [x] **Interactive Geospatial Maps (`bvnb-geo`)**: `BlaiseGeo.pas` + `blaise_geo.dels` (`ShowGeoPoints`, `ShowGeoHeatmap`, `ShowGeoClusters`) rendered via lazy Leaflet hook in `BvOutput.bv`.
+
+#### 7.3 Automatic Data Profiler for DataFrames ✅ COMPLETED
+- [x] **One-Click Exploratory Summary**: `📈 Profile` button in the DataGrid Pro header showing inferred column types (`Numeric`, `Text`, `Boolean`, `Mixed`, `Empty`), missing/null counts, completeness %, unique counts, summary statistics (`Min`, `Mean`, `Median`, `Max`, `Std`), 8-bin numeric distribution histograms, and top categorical value bars.
+
+---
+
+### Milestone 8: Kernel Robustness, Monitoring & Production Export ✅ COMPLETED
 > **Goal:** Deliver bulletproof execution control, real-time resource telemetry, and production-ready export targets.
 
-#### 8.1 Safe Execution Interruption (Interrupt Kernel)
-- [ ] **"Stop Execution" Button (Interrupt)**: Ability to abort a running execution (infinite loops, slow models) without killing the daemon process or losing variables in memory.
+#### 8.1 Safe Execution Interruption (Interrupt Kernel) ✅ COMPLETED
+- [x] **"Stop Execution" Button (Interrupt)**: Non-blocking worker-thread execution (`TExecuteCellThread`) with thread-safe process termination (`TCriticalSection`) across execution, `fpc` compilation, and `delsafec` transpilation — aborts infinite loops in milliseconds without killing the Python daemon or losing in-memory variables.
 
-#### 8.2 Real-Time Resource Monitor (Telemetry)
-- [ ] **Header Usage Indicator**: Discreet widget in the top bar showing Python daemon RAM and CPU usage and FPC compilation latency.
+#### 8.2 Real-Time Resource Monitor (Telemetry) ✅ COMPLETED
+- [x] **Header Usage Indicator**: `/stats` endpoint on `blaise_kernel_daemon.py` (cross-platform RSS memory, uptime, active user variables & DataFrames), `kernel_stats` WebSocket event with FPC/DelSafe compile latency & cache-hit status, and compact telemetry pill in the notebook header.
 
-#### 8.3 Self-Contained Production Export
-- [ ] **Standalone HTML Export**: Generate a single self-contained `.html` file with embedded Chart.js charts and tables (no server dependency for viewing).
-- [ ] **Executable Script Export (`.pas` / `.py`)**: Clean concatenation of all code cells into an executable script for command-line batch automation.
+#### 8.3 Self-Contained Production Export ✅ COMPLETED
+- [x] **Native Vector PDF & Excel Table Export (`.pdf` / `.xlsx`)**: DataGrid Pro `📄 PDF` and `📊 Excel` buttons powered by BlaiseVue's built-in `BlaiseReports` engine (`ReportExportPDF` / `ReportExportExcel`) with automatic A4 Portrait/Landscape layout.
+- [x] **Full-Notebook PDF Report (`.pdf`)**: Menu action rendering Markdown, tables, and live Chart.js canvas snapshots directly to A4 print-to-PDF via an isolated frame.
+- [x] **Standalone HTML Export (`.html`)**: Single self-contained report with Light/Dark theme toggle, Print/PDF stylesheet, rendered Markdown, collapsible source code, searchable/sortable vanilla-JS tables, and live Chart.js charts with automatic offline inline PNG fallback.
+- [x] **Executable Script Export (`.pas` / `.dels`)**: Improved Pascal export (merges explicit `uses` clauses and cleanly skips DelSafe cells) plus dedicated `.dels` module export (`exportDelSafeCode`).
 
-#### 8.4 Multiple Kernels / Per-Workspace Isolation
-- [ ] **Isolated Sessions per Tab/Workspace**: Allow different browser tabs or notebooks to run with dedicated daemon instances and ports to avoid variable collisions.
+#### 8.4 Multiple Kernels / Per-Workspace Isolation ✅ COMPLETED
+- [x] **Isolated Sessions per Tab/Workspace**: `TKernelSessionManager` in `NotebookKernel.pas` allocates isolated `workspace/sessions/<session_id>/` directories and dedicated Python daemon ports (`9100..9199`) per browser tab (`sessionStorage`), injecting `BLAISE_PY_DAEMON_URL` into every Pascal/DelSafe binary and terminating all daemons cleanly on `close_session` or server shutdown.
 
 ---
 
@@ -193,6 +202,7 @@ flowchart LR
 | Component | Technology | Role |
 |---|---|---|
 | **Server / Kernel** | Free Pascal Compiler (FPC 3.2.2) + Synopse mORMot 2 | AOT compilation, asynchronous WebSocket server and process manager |
+| **Optional Language Frontend** | DelSafe (`delsafec emit pascal` -> FPC) + `blaise_nb.dels` | Optional memory-safe code cells transpiled to Free Pascal, sharing the SHA-1 cache and Python daemon |
 | **Package Manager** | Modular package system (`packages/core/` and `packages/external/`) | Library decoupling, dynamic unit and wrapper auto-discovery |
 | **Data & AI Bridge** | Persistent Python daemon (HTTP JSON) + CPython 3.13 + Pandas + Scikit-Learn | Optimized Data Science and Machine Learning execution |
 | **Reactive Frontend** | BlaiseVue 4.0 SPA (Pascal-to-JS transpiler) | Virtual DOM, proxy-based reactivity, Single-File Components (`.bv`) |
@@ -209,8 +219,9 @@ flowchart LR
 4. **Phase 4 (Advanced Interface - COMPLETED)**: Milestone 4 (Pascal autocompletion and DataGrid Pro with pagination/sorting).
 5. **Phase 5 (Final Presentation - COMPLETED)**: Milestone 5 (Executive Dashboard View).
 6. **Phase 6 (Productivity, Portability & `bvnb` CLI - COMPLETED)**: Milestone 6 (Global Undo/Redo, cell Drag & Drop, Windows/Linux portability + `bvnb` Auto-Updater CLI, Outline/TOC and snippets catalog).
-7. **Phase 7 (Widgets & 3D - PLANNED)**: Milestone 7 (Inline interactive widgets, 3D charts/maps and Data Profiler).
-8. **Phase 8 (Robustness & Production - PLANNED)**: Milestone 8 (Execution interrupt, resource telemetry and standalone HTML/script export).
+7. **Phase 7 — Priority 1 (COMPLETED)**: Automatic Data Profiler in DataGrid Pro (**7.3**), Safe Non-Blocking Execution Interrupt (**8.1**), Real-Time Resource Monitor / Telemetry (**8.2**), and Native PDF/Excel + Standalone `.html` + `.pas` / `.dels` Export (**8.3**).
+8. **Phase 8 — Priority 2 (COMPLETED)**: Inline Interactive Widgets (**7.1** — `WidgetSlider`, `WidgetIntSlider`, `WidgetCheckbox`, `WidgetSelect`, `WidgetText` via `BLAISE_PARAM_*` env injection with ~31 ms 0ms-cache re-execution).
+9. **Phase 9 — Priority 3 (COMPLETED)**: 3D Charts & Geospatial Maps (**7.2** — optional `[Co-Official]` packages `bvnb-plotly3d` & `bvnb-geo` in `BlaiseNotebook-ecosystem` + lazy renderer hooks & `/pkg-assets/` route) and Multi-Kernel / Per-Workspace Isolation (**8.4** — `TKernelSessionManager` with isolated workspaces & dedicated daemon ports).
 
 ---
 

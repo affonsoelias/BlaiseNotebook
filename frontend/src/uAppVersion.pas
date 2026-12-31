@@ -6,10 +6,10 @@ interface
 
 const
   APP_NAME = 'BlaiseNotebook';
-  APP_VERSION = '4.4.0';
-  APP_AUTHOR = 'BlaiseVue Core Team';
-  APP_LICENSE = 'Modified-LGPL-2.1';
-  APP_BUILD_DATE = '2026-10-25';
+  APP_VERSION = '1.0.0';
+  APP_AUTHOR = 'BlaiseNotebook Team';
+  APP_LICENSE = 'Modified LGPL v2.1 (with Static Linking Exception)';
+  APP_BUILD_DATE = '2026-12-31';
 
 implementation
 

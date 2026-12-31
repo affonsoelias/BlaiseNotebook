@@ -1,0 +1,1009 @@
+module blaise_nb;
+
+@cfg(target = "pascal")
+import pascal BlaisePyKernel as PyBridge;
+
+interface
+
+type
+    LinearFit = record
+        slope: Float64;
+        intercept: Float64;
+        r2: Float64;
+        ok: Bool;
+    end record;
+
+    NbDataFrame = record
+        varName: String;
+    end record;
+
+// Core output protocol
+procedure ShowText(borrow text: String);
+procedure ShowTable(borrow title, columnsJson, rowsJson: String);
+procedure ShowChart(borrow title, chartType, dataJson: String);
+procedure ShowChartWithOptions(borrow title, chartType, dataJson, optionsJson: String);
+
+// Raw persistent Python daemon bridge (shared with Object Pascal cells)
+@cfg(target = "pascal")
+extern pascal procedure PyRun(borrow code: String);
+
+@cfg(target = "pascal")
+extern pascal function PyEval(borrow expr: String) return String;
+
+@cfg(target = "pascal")
+extern pascal procedure PyReset();
+
+@cfg(target = "pascal")
+extern pascal procedure ShowPyDataFrame(borrow varName, title: String; maxRows: Int32);
+
+@cfg(target = "pascal")
+extern pascal procedure ShowPySeriesChart(borrow varName, title, chartType: String);
+
+@cfg(target = "pascal")
+extern pascal procedure ShowPyDataFrameChart(borrow varName, xCol, yCol, title, chartType: String);
+
+// Native vector & statistics helpers
+function VecSum(borrow xs: array of Float64) return Float64;
+function VecMean(borrow xs: array of Float64) return Float64;
+function VecMin(borrow xs: array of Float64) return Float64;
+function VecMax(borrow xs: array of Float64) return Float64;
+function VecVariance(borrow xs: array of Float64) return Float64;
+function VecStdDev(borrow xs: array of Float64) return Float64;
+function VecRange(count: Int32; start, step: Float64) return array of Float64;
+function VecLinearRegression(borrow xs, ys: array of Float64) return LinearFit;
+procedure VecSummaryTable(borrow title: String; borrow xs: array of Float64);
+
+// Zero-JSON table & chart helpers
+procedure ShowPairsTable(borrow title, labelCol, valueCol: String; borrow labels: array of String; borrow values: array of Float64);
+procedure PlotBar(borrow title, seriesLabel: String; borrow labels: array of String; borrow values: array of Float64);
+procedure PlotLine(borrow title, seriesLabel: String; borrow labels: array of String; borrow values: array of Float64);
+procedure PlotArea(borrow title, seriesLabel: String; borrow labels: array of String; borrow values: array of Float64);
+procedure PlotPie(borrow title: String; borrow labels: array of String; borrow values: array of Float64);
+procedure PlotScatter(borrow title, seriesLabel: String; borrow xs, ys: array of Float64);
+
+// Ergonomic persistent DataFrame helpers (shared Python daemon)
+function DfCreate(borrow varName: String) return NbDataFrame;
+function DfAttach(borrow varName: String) return NbDataFrame;
+function DfFromCSV(borrow varName, filePath: String) return NbDataFrame;
+procedure DfAddFloatCol(borrow df: NbDataFrame; borrow colName: String; borrow values: array of Float64);
+procedure DfAddIntCol(borrow df: NbDataFrame; borrow colName: String; borrow values: array of Int32);
+procedure DfAddStrCol(borrow df: NbDataFrame; borrow colName: String; borrow values: array of String);
+function DfRowCount(borrow df: NbDataFrame) return Int32;
+function DfColCount(borrow df: NbDataFrame) return Int32;
+function DfColMean(borrow df: NbDataFrame; borrow colName: String) return Float64;
+function DfColSum(borrow df: NbDataFrame; borrow colName: String) return Float64;
+function DfColMin(borrow df: NbDataFrame; borrow colName: String) return Float64;
+function DfColMax(borrow df: NbDataFrame; borrow colName: String) return Float64;
+function DfDescribe(borrow df: NbDataFrame) return String;
+function DfFilter(borrow df: NbDataFrame; borrow newVarName, expr: String) return NbDataFrame;
+procedure DfToCSV(borrow df: NbDataFrame; borrow filePath: String);
+procedure DfShowTable(borrow df: NbDataFrame; borrow title: String; maxRows: Int32);
+procedure DfPlotLine(borrow df: NbDataFrame; borrow xCol, yCol, title: String);
+procedure DfPlotBar(borrow df: NbDataFrame; borrow xCol, yCol, title: String);
+procedure DfPlotScatter(borrow df: NbDataFrame; borrow xCol, yCol, title: String);
+
+// Inline Interactive Widgets (Milestone 7.1 — runtime BLAISE_PARAM_* env vars, 0ms cache re-run)
+function WidgetSlider(borrow name, label: String; minVal, maxVal, stepVal, defaultVal: Float64) return Float64;
+function WidgetIntSlider(borrow name, label: String; minVal, maxVal, stepVal, defaultVal: Int32) return Int32;
+function WidgetCheckbox(borrow name, label: String; defaultVal: Bool) return Bool;
+function WidgetSelect(borrow name, label: String; borrow options: array of String; borrow defaultVal: String) return String;
+function WidgetText(borrow name, label: String; borrow defaultVal: String) return String;
+
+implementation
+
+// ============================================================================
+// Private formatting & escaping helpers
+// ============================================================================
+
+function EscapeJsonStr(borrow s: String) return String is
+var
+    n, i: UInt32;
+    ch, out_s: String;
+begin
+    n := Length(borrow s);
+    out_s := "";
+    i := 0;
+    while i < n do
+        ch := CharAt(borrow s, i);
+        if ch = "\"" then
+            out_s := out_s + "\\\"";
+        else if ch = "\\" then
+            out_s := out_s + "\\\\";
+        else if ch = "\n" then
+            out_s := out_s + "\\n";
+        else if ch = "\t" then
+            out_s := out_s + "\\t";
+        else if ch = "\r" then
+            out_s := out_s + "\\r";
+        else
+            out_s := out_s + ch;
+        end if;
+        i := i + 1;
+    end while;
+    return out_s;
+end EscapeJsonStr;
+
+function EscapePySingleStr(borrow s: String) return String is
+var
+    n, i: UInt32;
+    ch, out_s: String;
+begin
+    n := Length(borrow s);
+    out_s := "";
+    i := 0;
+    while i < n do
+        ch := CharAt(borrow s, i);
+        if ch = "\\" then
+            out_s := out_s + "\\\\";
+        else if ch = "'" then
+            out_s := out_s + "\\'";
+        else if ch = "\n" then
+            out_s := out_s + "\\n";
+        else if ch = "\r" then
+            out_s := out_s + "";
+        else
+            out_s := out_s + ch;
+        end if;
+        i := i + 1;
+    end while;
+    return out_s;
+end EscapePySingleStr;
+
+function FloatToJson(val: Float64) return String is
+var
+    raw, out_s, ch: String;
+    n, i: UInt32;
+begin
+    raw := FloatToStr(val);
+    n := Length(borrow raw);
+    out_s := "";
+    i := 0;
+    while i < n do
+        ch := CharAt(borrow raw, i);
+        if ch = "," then
+            out_s := out_s + ".";
+        else
+            out_s := out_s + ch;
+        end if;
+        i := i + 1;
+    end while;
+    return out_s;
+end FloatToJson;
+
+function NormalizeLocaleFloat(borrow raw: String) return String is
+var
+    n, i: UInt32;
+    ch, out_s: String;
+begin
+    n := Length(borrow raw);
+    out_s := "";
+    i := 0;
+    while i < n do
+        ch := CharAt(borrow raw, i);
+        if ch = "." then
+            out_s := out_s + ".";
+        else if ch = "," then
+            out_s := out_s + ".";
+        else
+            out_s := out_s + ch;
+        end if;
+        i := i + 1;
+    end while;
+    return out_s;
+end NormalizeLocaleFloat;
+
+function StripPyQuotes(borrow raw: String) return String is
+var
+    n, i: UInt32;
+    out_s: String;
+begin
+    n := Length(borrow raw);
+    if n >= 2 then
+        if (CharAt(borrow raw, 0) = "'") and (CharAt(borrow raw, n - 1) = "'") then
+            out_s := "";
+            i := 1;
+            while i < (n - 1) do
+                out_s := out_s + CharAt(borrow raw, i);
+                i := i + 1;
+            end while;
+            return out_s;
+        end if;
+    end if;
+    return raw;
+end StripPyQuotes;
+
+function ParseFloatSafe(borrow raw: String) return Float64 is
+var
+    cleaned: String;
+    parsed: Option<Float64>;
+begin
+    cleaned := NormalizeLocaleFloat(StripPyQuotes(borrow raw));
+    parsed := TryStrToFloat(cleaned);
+    match parsed do
+        Some(let v):
+            return v;
+        None:
+            return 0.0;
+    end match;
+end ParseFloatSafe;
+
+function ParseIntSafe(borrow raw: String) return Int32 is
+var
+    cleaned: String;
+    parsed: Option<Int32>;
+begin
+    cleaned := StripPyQuotes(borrow raw);
+    parsed := TryStrToInt(cleaned);
+    match parsed do
+        Some(let v):
+            return v;
+        None:
+            return 0;
+    end match;
+end ParseIntSafe;
+
+function StrArrayToJson(borrow items: array of String) return String is
+var
+    n, i: Int32;
+    out_s: String;
+begin
+    n := Int32(Length(borrow items));
+    out_s := "[";
+    i := 0;
+    while i < n do
+        if i > 0 then
+            out_s := out_s + ",";
+        end if;
+        out_s := out_s + "\"" + EscapeJsonStr(borrow items[i]) + "\"";
+        i := i + 1;
+    end while;
+    out_s := out_s + "]";
+    return out_s;
+end StrArrayToJson;
+
+function FloatArrayToJson(borrow items: array of Float64) return String is
+var
+    n, i: Int32;
+    out_s: String;
+begin
+    n := Int32(Length(borrow items));
+    out_s := "[";
+    i := 0;
+    while i < n do
+        if i > 0 then
+            out_s := out_s + ",";
+        end if;
+        out_s := out_s + FloatToJson(items[i]);
+        i := i + 1;
+    end while;
+    out_s := out_s + "]";
+    return out_s;
+end FloatArrayToJson;
+
+function IntArrayToJson(borrow items: array of Int32) return String is
+var
+    n, i: Int32;
+    out_s: String;
+begin
+    n := Int32(Length(borrow items));
+    out_s := "[";
+    i := 0;
+    while i < n do
+        if i > 0 then
+            out_s := out_s + ",";
+        end if;
+        out_s := out_s + IntToStr(items[i]);
+        i := i + 1;
+    end while;
+    out_s := out_s + "]";
+    return out_s;
+end IntArrayToJson;
+
+function PaletteColorAt(index: Int32) return String is
+var
+    slot: Int32;
+begin
+    slot := index mod 8;
+    if slot < 0 then
+        slot := slot + 8;
+    end if;
+    if slot = 0 then return "#8b5cf6";
+    else if slot = 1 then return "#3b82f6";
+    else if slot = 2 then return "#10b981";
+    else if slot = 3 then return "#f59e0b";
+    else if slot = 4 then return "#ef4444";
+    else if slot = 5 then return "#06b6d4";
+    else if slot = 6 then return "#ec4899";
+    else return "#6366f1";
+    end if;
+end PaletteColorAt;
+
+// ============================================================================
+// Core output protocol
+// ============================================================================
+
+procedure ShowText(borrow text: String) is
+begin
+    PrintLn("%s", text);
+end ShowText;
+
+procedure ShowTable(borrow title, columnsJson, rowsJson: String) is
+var
+    escTitle, payload: String;
+begin
+    escTitle := EscapeJsonStr(borrow title);
+    payload := "{\"type\":\"table\",\"title\":\"" + escTitle + "\",\"columns\":" + columnsJson + ",\"rows\":" + rowsJson + "}";
+    PrintLn("@@BLAISE_PAYLOAD@@:%s", payload);
+end ShowTable;
+
+procedure ShowChart(borrow title, chartType, dataJson: String) is
+begin
+    ShowChartWithOptions(borrow title, borrow chartType, borrow dataJson, "{}");
+end ShowChart;
+
+procedure ShowChartWithOptions(borrow title, chartType, dataJson, optionsJson: String) is
+var
+    escTitle, escType, opt, payload: String;
+begin
+    escTitle := EscapeJsonStr(borrow title);
+    escType := EscapeJsonStr(borrow chartType);
+    opt := optionsJson;
+    if Length(borrow opt) = 0 then
+        opt := "{}";
+    end if;
+    payload := "{\"type\":\"chart\",\"title\":\"" + escTitle + "\",\"chartType\":\"" + escType + "\",\"data\":" + dataJson + ",\"options\":" + opt + "}";
+    PrintLn("@@BLAISE_PAYLOAD@@:%s", payload);
+end ShowChartWithOptions;
+
+// ============================================================================
+// Native vector & statistics helpers
+// ============================================================================
+
+function VecSum(borrow xs: array of Float64) return Float64 is
+var
+    n, i: Int32;
+    total: Float64;
+begin
+    n := Int32(Length(borrow xs));
+    total := 0.0;
+    i := 0;
+    while i < n do
+        total := total + xs[i];
+        i := i + 1;
+    end while;
+    return total;
+end VecSum;
+
+function VecMean(borrow xs: array of Float64) return Float64 is
+var
+    n: Int32;
+begin
+    n := Int32(Length(borrow xs));
+    if n = 0 then
+        return 0.0;
+    end if;
+    return VecSum(borrow xs) / (n as Float64);
+end VecMean;
+
+function VecMin(borrow xs: array of Float64) return Float64 is
+var
+    n, i: Int32;
+    best: Float64;
+begin
+    n := Int32(Length(borrow xs));
+    if n = 0 then
+        return 0.0;
+    end if;
+    best := xs[0];
+    i := 1;
+    while i < n do
+        if xs[i] < best then
+            best := xs[i];
+        end if;
+        i := i + 1;
+    end while;
+    return best;
+end VecMin;
+
+function VecMax(borrow xs: array of Float64) return Float64 is
+var
+    n, i: Int32;
+    best: Float64;
+begin
+    n := Int32(Length(borrow xs));
+    if n = 0 then
+        return 0.0;
+    end if;
+    best := xs[0];
+    i := 1;
+    while i < n do
+        if xs[i] > best then
+            best := xs[i];
+        end if;
+        i := i + 1;
+    end while;
+    return best;
+end VecMax;
+
+function VecVariance(borrow xs: array of Float64) return Float64 is
+var
+    n, i: Int32;
+    m, d, diffSum: Float64;
+begin
+    n := Int32(Length(borrow xs));
+    if n <= 1 then
+        return 0.0;
+    end if;
+    m := VecMean(borrow xs);
+    diffSum := 0.0;
+    i := 0;
+    while i < n do
+        d := xs[i] - m;
+        diffSum := diffSum + (d * d);
+        i := i + 1;
+    end while;
+    return diffSum / ((n - 1) as Float64);
+end VecVariance;
+
+function VecStdDev(borrow xs: array of Float64) return Float64 is
+var
+    v: Float64;
+begin
+    v := VecVariance(borrow xs);
+    if v <= 0.0 then
+        return 0.0;
+    end if;
+    return Sqrt(v);
+end VecStdDev;
+
+function VecRange(count: Int32; start, step: Float64) return array of Float64 is
+var
+    res: array of Float64;
+    i: Int32;
+begin
+    SetLength(res, 0);
+    if count <= 0 then
+        return res;
+    end if;
+    SetLength(res, count);
+    i := 0;
+    while i < count do
+        res[i] := start + ((i as Float64) * step);
+        i := i + 1;
+    end while;
+    return res;
+end VecRange;
+
+function VecLinearRegression(borrow xs, ys: array of Float64) return LinearFit is
+var
+    nx, ny, i: Int32;
+    mx, my, dx, dy, num, den, pred, err, ssRes, ssTot, slope, intercept, r2: Float64;
+begin
+    nx := Int32(Length(borrow xs));
+    ny := Int32(Length(borrow ys));
+    if (nx <> ny) or (nx < 2) then
+        return LinearFit(slope: 0.0, intercept: 0.0, r2: 0.0, ok: false);
+    end if;
+
+    mx := VecMean(borrow xs);
+    my := VecMean(borrow ys);
+    num := 0.0;
+    den := 0.0;
+    i := 0;
+    while i < nx do
+        dx := xs[i] - mx;
+        dy := ys[i] - my;
+        num := num + (dx * dy);
+        den := den + (dx * dx);
+        i := i + 1;
+    end while;
+
+    if den = 0.0 then
+        return LinearFit(slope: 0.0, intercept: 0.0, r2: 0.0, ok: false);
+    end if;
+
+    slope := num / den;
+    intercept := my - (slope * mx);
+
+    ssRes := 0.0;
+    ssTot := 0.0;
+    i := 0;
+    while i < nx do
+        pred := (slope * xs[i]) + intercept;
+        err := ys[i] - pred;
+        ssRes := ssRes + (err * err);
+        dy := ys[i] - my;
+        ssTot := ssTot + (dy * dy);
+        i := i + 1;
+    end while;
+
+    if ssTot = 0.0 then
+        r2 := 1.0;
+    else
+        r2 := 1.0 - (ssRes / ssTot);
+    end if;
+
+    return LinearFit(slope: slope, intercept: intercept, r2: r2, ok: true);
+end VecLinearRegression;
+
+procedure VecSummaryTable(borrow title: String; borrow xs: array of Float64) is
+var
+    n: Int32;
+    colsJson, rowsJson: String;
+begin
+    n := Int32(Length(borrow xs));
+    colsJson := "[\"Metric\",\"Value\"]";
+    rowsJson :=
+        "[{\"Metric\":\"Count\",\"Value\":" + IntToStr(n) + "}," +
+        "{\"Metric\":\"Sum\",\"Value\":" + FloatToJson(VecSum(borrow xs)) + "}," +
+        "{\"Metric\":\"Mean\",\"Value\":" + FloatToJson(VecMean(borrow xs)) + "}," +
+        "{\"Metric\":\"Min\",\"Value\":" + FloatToJson(VecMin(borrow xs)) + "}," +
+        "{\"Metric\":\"Max\",\"Value\":" + FloatToJson(VecMax(borrow xs)) + "}," +
+        "{\"Metric\":\"StdDev\",\"Value\":" + FloatToJson(VecStdDev(borrow xs)) + "}]";
+    ShowTable(borrow title, borrow colsJson, borrow rowsJson);
+end VecSummaryTable;
+
+// ============================================================================
+// Zero-JSON table & chart helpers
+// ============================================================================
+
+procedure ShowPairsTable(borrow title, labelCol, valueCol: String; borrow labels: array of String; borrow values: array of Float64) is
+var
+    nl, nv, n, i: Int32;
+    escLabelCol, escValueCol, colsJson, rowsJson: String;
+begin
+    escLabelCol := EscapeJsonStr(borrow labelCol);
+    escValueCol := EscapeJsonStr(borrow valueCol);
+    colsJson := "[\"" + escLabelCol + "\",\"" + escValueCol + "\"]";
+
+    nl := Int32(Length(borrow labels));
+    nv := Int32(Length(borrow values));
+    if nl < nv then
+        n := nl;
+    else
+        n := nv;
+    end if;
+
+    rowsJson := "[";
+    i := 0;
+    while i < n do
+        if i > 0 then
+            rowsJson := rowsJson + ",";
+        end if;
+        rowsJson := rowsJson + "{\"" + escLabelCol + "\":\"" + EscapeJsonStr(borrow labels[i]) + "\",\"" + escValueCol + "\":" + FloatToJson(values[i]) + "}";
+        i := i + 1;
+    end while;
+    rowsJson := rowsJson + "]";
+
+    ShowTable(borrow title, borrow colsJson, borrow rowsJson);
+end ShowPairsTable;
+
+procedure PlotBar(borrow title, seriesLabel: String; borrow labels: array of String; borrow values: array of Float64) is
+var
+    dataJson: String;
+begin
+    dataJson :=
+        "{\"labels\":" + StrArrayToJson(borrow labels) +
+        ",\"datasets\":[{\"label\":\"" + EscapeJsonStr(borrow seriesLabel) +
+        "\",\"data\":" + FloatArrayToJson(borrow values) +
+        ",\"backgroundColor\":\"#8b5cf6\",\"borderRadius\":5}]}";
+    ShowChart(borrow title, "bar", borrow dataJson);
+end PlotBar;
+
+procedure PlotLine(borrow title, seriesLabel: String; borrow labels: array of String; borrow values: array of Float64) is
+var
+    dataJson: String;
+begin
+    dataJson :=
+        "{\"labels\":" + StrArrayToJson(borrow labels) +
+        ",\"datasets\":[{\"label\":\"" + EscapeJsonStr(borrow seriesLabel) +
+        "\",\"data\":" + FloatArrayToJson(borrow values) +
+        ",\"borderColor\":\"#3b82f6\",\"backgroundColor\":\"rgba(59,130,246,0.15)\",\"borderWidth\":2,\"tension\":0.3,\"fill\":false}]}";
+    ShowChart(borrow title, "line", borrow dataJson);
+end PlotLine;
+
+procedure PlotArea(borrow title, seriesLabel: String; borrow labels: array of String; borrow values: array of Float64) is
+var
+    dataJson: String;
+begin
+    dataJson :=
+        "{\"labels\":" + StrArrayToJson(borrow labels) +
+        ",\"datasets\":[{\"label\":\"" + EscapeJsonStr(borrow seriesLabel) +
+        "\",\"data\":" + FloatArrayToJson(borrow values) +
+        ",\"borderColor\":\"#10b981\",\"backgroundColor\":\"rgba(16,185,129,0.22)\",\"borderWidth\":2,\"tension\":0.3,\"fill\":true}]}";
+    ShowChart(borrow title, "line", borrow dataJson);
+end PlotArea;
+
+procedure PlotPie(borrow title: String; borrow labels: array of String; borrow values: array of Float64) is
+var
+    n, i: Int32;
+    colorsJson, dataJson: String;
+begin
+    n := Int32(Length(borrow values));
+    colorsJson := "[";
+    i := 0;
+    while i < n do
+        if i > 0 then
+            colorsJson := colorsJson + ",";
+        end if;
+        colorsJson := colorsJson + "\"" + PaletteColorAt(i) + "\"";
+        i := i + 1;
+    end while;
+    colorsJson := colorsJson + "]";
+
+    dataJson :=
+        "{\"labels\":" + StrArrayToJson(borrow labels) +
+        ",\"datasets\":[{\"label\":\"" + EscapeJsonStr(borrow title) +
+        "\",\"data\":" + FloatArrayToJson(borrow values) +
+        ",\"backgroundColor\":" + colorsJson + "}]}";
+    ShowChart(borrow title, "pie", borrow dataJson);
+end PlotPie;
+
+procedure PlotScatter(borrow title, seriesLabel: String; borrow xs, ys: array of Float64) is
+var
+    nx, ny, n, i: Int32;
+    ptsJson, dataJson: String;
+begin
+    nx := Int32(Length(borrow xs));
+    ny := Int32(Length(borrow ys));
+    if nx < ny then
+        n := nx;
+    else
+        n := ny;
+    end if;
+
+    ptsJson := "[";
+    i := 0;
+    while i < n do
+        if i > 0 then
+            ptsJson := ptsJson + ",";
+        end if;
+        ptsJson := ptsJson + "{\"x\":" + FloatToJson(xs[i]) + ",\"y\":" + FloatToJson(ys[i]) + "}";
+        i := i + 1;
+    end while;
+    ptsJson := ptsJson + "]";
+
+    dataJson :=
+        "{\"datasets\":[{\"label\":\"" + EscapeJsonStr(borrow seriesLabel) +
+        "\",\"data\":" + ptsJson +
+        ",\"backgroundColor\":\"#8b5cf6\",\"borderColor\":\"#7c3aed\",\"pointRadius\":5}]}";
+    ShowChart(borrow title, "scatter", borrow dataJson);
+end PlotScatter;
+
+// ============================================================================
+// Ergonomic persistent DataFrame helpers (shared Python daemon)
+// ============================================================================
+
+function DfCreate(borrow varName: String) return NbDataFrame is
+begin
+    PyRun("import pandas as pd\n" + varName + " = pd.DataFrame()");
+    return NbDataFrame(varName: varName);
+end DfCreate;
+
+function DfAttach(borrow varName: String) return NbDataFrame is
+begin
+    return NbDataFrame(varName: varName);
+end DfAttach;
+
+function DfFromCSV(borrow varName, filePath: String) return NbDataFrame is
+begin
+    PyRun("import pandas as pd\n" + varName + " = pd.read_csv('" + EscapePySingleStr(borrow filePath) + "')");
+    return NbDataFrame(varName: varName);
+end DfFromCSV;
+
+procedure DfAddFloatCol(borrow df: NbDataFrame; borrow colName: String; borrow values: array of Float64) is
+begin
+    PyRun(df.varName + "['" + EscapePySingleStr(borrow colName) + "'] = " + FloatArrayToJson(borrow values));
+end DfAddFloatCol;
+
+procedure DfAddIntCol(borrow df: NbDataFrame; borrow colName: String; borrow values: array of Int32) is
+begin
+    PyRun(df.varName + "['" + EscapePySingleStr(borrow colName) + "'] = " + IntArrayToJson(borrow values));
+end DfAddIntCol;
+
+procedure DfAddStrCol(borrow df: NbDataFrame; borrow colName: String; borrow values: array of String) is
+begin
+    PyRun(df.varName + "['" + EscapePySingleStr(borrow colName) + "'] = " + StrArrayToJson(borrow values));
+end DfAddStrCol;
+
+function DfRowCount(borrow df: NbDataFrame) return Int32 is
+begin
+    return ParseIntSafe(PyEval("int(len(" + df.varName + "))"));
+end DfRowCount;
+
+function DfColCount(borrow df: NbDataFrame) return Int32 is
+begin
+    return ParseIntSafe(PyEval("int(len(" + df.varName + ".columns))"));
+end DfColCount;
+
+function DfColMean(borrow df: NbDataFrame; borrow colName: String) return Float64 is
+begin
+    return ParseFloatSafe(PyEval("round(float(" + df.varName + "['" + EscapePySingleStr(borrow colName) + "'].mean()), 6)"));
+end DfColMean;
+
+function DfColSum(borrow df: NbDataFrame; borrow colName: String) return Float64 is
+begin
+    return ParseFloatSafe(PyEval("round(float(" + df.varName + "['" + EscapePySingleStr(borrow colName) + "'].sum()), 6)"));
+end DfColSum;
+
+function DfColMin(borrow df: NbDataFrame; borrow colName: String) return Float64 is
+begin
+    return ParseFloatSafe(PyEval("round(float(" + df.varName + "['" + EscapePySingleStr(borrow colName) + "'].min()), 6)"));
+end DfColMin;
+
+function DfColMax(borrow df: NbDataFrame; borrow colName: String) return Float64 is
+begin
+    return ParseFloatSafe(PyEval("round(float(" + df.varName + "['" + EscapePySingleStr(borrow colName) + "'].max()), 6)"));
+end DfColMax;
+
+function DfDescribe(borrow df: NbDataFrame) return String is
+begin
+    return PyEval("str(" + df.varName + ".describe())");
+end DfDescribe;
+
+function DfFilter(borrow df: NbDataFrame; borrow newVarName, expr: String) return NbDataFrame is
+begin
+    PyRun(newVarName + " = " + df.varName + ".query('" + EscapePySingleStr(borrow expr) + "').reset_index(drop=True)");
+    return NbDataFrame(varName: newVarName);
+end DfFilter;
+
+procedure DfToCSV(borrow df: NbDataFrame; borrow filePath: String) is
+begin
+    PyRun(df.varName + ".to_csv('" + EscapePySingleStr(borrow filePath) + "', index=False)");
+end DfToCSV;
+
+procedure DfShowTable(borrow df: NbDataFrame; borrow title: String; maxRows: Int32) is
+begin
+    ShowPyDataFrame(df.varName, title, maxRows);
+end DfShowTable;
+
+procedure DfPlotLine(borrow df: NbDataFrame; borrow xCol, yCol, title: String) is
+begin
+    ShowPyDataFrameChart(df.varName, xCol, yCol, title, "line");
+end DfPlotLine;
+
+procedure DfPlotBar(borrow df: NbDataFrame; borrow xCol, yCol, title: String) is
+begin
+    ShowPyDataFrameChart(df.varName, xCol, yCol, title, "bar");
+end DfPlotBar;
+
+procedure DfPlotScatter(borrow df: NbDataFrame; borrow xCol, yCol, title: String) is
+begin
+    ShowPyDataFrameChart(df.varName, xCol, yCol, title, "scatter");
+end DfPlotScatter;
+
+// ============================================================================
+// Inline Interactive Widgets (Milestone 7.1)
+// ============================================================================
+
+function AsciiUpperChar(borrow ch: String) return String is
+begin
+    if ch = "a" then return "A";
+    else if ch = "b" then return "B";
+    else if ch = "c" then return "C";
+    else if ch = "d" then return "D";
+    else if ch = "e" then return "E";
+    else if ch = "f" then return "F";
+    else if ch = "g" then return "G";
+    else if ch = "h" then return "H";
+    else if ch = "i" then return "I";
+    else if ch = "j" then return "J";
+    else if ch = "k" then return "K";
+    else if ch = "l" then return "L";
+    else if ch = "m" then return "M";
+    else if ch = "n" then return "N";
+    else if ch = "o" then return "O";
+    else if ch = "p" then return "P";
+    else if ch = "q" then return "Q";
+    else if ch = "r" then return "R";
+    else if ch = "s" then return "S";
+    else if ch = "t" then return "T";
+    else if ch = "u" then return "U";
+    else if ch = "v" then return "V";
+    else if ch = "w" then return "W";
+    else if ch = "x" then return "X";
+    else if ch = "y" then return "Y";
+    else if ch = "z" then return "Z";
+    else if (ch = "A") or (ch = "B") or (ch = "C") or (ch = "D") or (ch = "E") or
+            (ch = "F") or (ch = "G") or (ch = "H") or (ch = "I") or (ch = "J") or
+            (ch = "K") or (ch = "L") or (ch = "M") or (ch = "N") or (ch = "O") or
+            (ch = "P") or (ch = "Q") or (ch = "R") or (ch = "S") or (ch = "T") or
+            (ch = "U") or (ch = "V") or (ch = "W") or (ch = "X") or (ch = "Y") or
+            (ch = "Z") or (ch = "0") or (ch = "1") or (ch = "2") or (ch = "3") or
+            (ch = "4") or (ch = "5") or (ch = "6") or (ch = "7") or (ch = "8") or
+            (ch = "9") or (ch = "_") then
+        return ch;
+    else
+        return "_";
+    end if;
+end AsciiUpperChar;
+
+function NormalizeWidgetEnvKey(borrow name: String) return String is
+var
+    n, i: UInt32;
+    out_s: String;
+begin
+    n := Length(borrow name);
+    out_s := "BLAISE_PARAM_";
+    i := 0;
+    while i < n do
+        out_s := out_s + AsciiUpperChar(CharAt(borrow name, i));
+        i := i + 1;
+    end while;
+    return out_s;
+end NormalizeWidgetEnvKey;
+
+function AsciiLowerStr(borrow s: String) return String is
+var
+    n, i: UInt32;
+    ch, out_s: String;
+begin
+    n := Length(borrow s);
+    out_s := "";
+    i := 0;
+    while i < n do
+        ch := CharAt(borrow s, i);
+        if ch = "A" then out_s := out_s + "a";
+        else if ch = "B" then out_s := out_s + "b";
+        else if ch = "C" then out_s := out_s + "c";
+        else if ch = "D" then out_s := out_s + "d";
+        else if ch = "E" then out_s := out_s + "e";
+        else if ch = "F" then out_s := out_s + "f";
+        else if ch = "G" then out_s := out_s + "g";
+        else if ch = "H" then out_s := out_s + "h";
+        else if ch = "I" then out_s := out_s + "i";
+        else if ch = "J" then out_s := out_s + "j";
+        else if ch = "K" then out_s := out_s + "k";
+        else if ch = "L" then out_s := out_s + "l";
+        else if ch = "M" then out_s := out_s + "m";
+        else if ch = "N" then out_s := out_s + "n";
+        else if ch = "O" then out_s := out_s + "o";
+        else if ch = "P" then out_s := out_s + "p";
+        else if ch = "Q" then out_s := out_s + "q";
+        else if ch = "R" then out_s := out_s + "r";
+        else if ch = "S" then out_s := out_s + "s";
+        else if ch = "T" then out_s := out_s + "t";
+        else if ch = "U" then out_s := out_s + "u";
+        else if ch = "V" then out_s := out_s + "v";
+        else if ch = "W" then out_s := out_s + "w";
+        else if ch = "X" then out_s := out_s + "x";
+        else if ch = "Y" then out_s := out_s + "y";
+        else if ch = "Z" then out_s := out_s + "z";
+        else if (ch = " ") or (ch = "\t") or (ch = "\r") or (ch = "\n") then out_s := out_s + "";
+        else out_s := out_s + ch;
+        end if;
+        i := i + 1;
+    end while;
+    return out_s;
+end AsciiLowerStr;
+
+function WidgetSlider(borrow name, label: String; minVal, maxVal, stepVal, defaultVal: Float64) return Float64 is
+var
+    envKey, raw, payload: String;
+    val: Float64;
+begin
+    envKey := NormalizeWidgetEnvKey(borrow name);
+    val := defaultVal;
+    if HasEnv(envKey) then
+        raw := GetEnv(envKey);
+        if Length(borrow raw) > 0 then
+            val := ParseFloatSafe(borrow raw);
+        end if;
+    end if;
+
+    if val < minVal then val := minVal; end if;
+    if val > maxVal then val := maxVal; end if;
+
+    payload := "{\"type\":\"widget\",\"kind\":\"slider\"" +
+        ",\"name\":\"" + EscapeJsonStr(borrow name) + "\"" +
+        ",\"label\":\"" + EscapeJsonStr(borrow label) + "\"" +
+        ",\"min\":" + FloatToJson(minVal) +
+        ",\"max\":" + FloatToJson(maxVal) +
+        ",\"step\":" + FloatToJson(stepVal) +
+        ",\"default\":" + FloatToJson(defaultVal) +
+        ",\"value\":" + FloatToJson(val) + "}";
+    PrintLn("@@BLAISE_PAYLOAD@@:%s", payload);
+    return val;
+end WidgetSlider;
+
+function WidgetIntSlider(borrow name, label: String; minVal, maxVal, stepVal, defaultVal: Int32) return Int32 is
+var
+    envKey, raw, payload: String;
+    val: Int32;
+begin
+    envKey := NormalizeWidgetEnvKey(borrow name);
+    val := defaultVal;
+    if HasEnv(envKey) then
+        raw := GetEnv(envKey);
+        if Length(borrow raw) > 0 then
+            val := ParseIntSafe(borrow raw);
+        end if;
+    end if;
+
+    if val < minVal then val := minVal; end if;
+    if val > maxVal then val := maxVal; end if;
+
+    payload := "{\"type\":\"widget\",\"kind\":\"slider\"" +
+        ",\"name\":\"" + EscapeJsonStr(borrow name) + "\"" +
+        ",\"label\":\"" + EscapeJsonStr(borrow label) + "\"" +
+        ",\"min\":" + IntToStr(minVal) +
+        ",\"max\":" + IntToStr(maxVal) +
+        ",\"step\":" + IntToStr(stepVal) +
+        ",\"default\":" + IntToStr(defaultVal) +
+        ",\"value\":" + IntToStr(val) + "}";
+    PrintLn("@@BLAISE_PAYLOAD@@:%s", payload);
+    return val;
+end WidgetIntSlider;
+
+function WidgetCheckbox(borrow name, label: String; defaultVal: Bool) return Bool is
+var
+    envKey, raw, low, defStr, valStr, payload: String;
+    val: Bool;
+begin
+    envKey := NormalizeWidgetEnvKey(borrow name);
+    val := defaultVal;
+    if HasEnv(envKey) then
+        raw := GetEnv(envKey);
+        low := AsciiLowerStr(borrow raw);
+        if Length(borrow low) > 0 then
+            val := (low = "true") or (low = "1") or (low = "yes") or (low = "on");
+        end if;
+    end if;
+
+    if defaultVal then defStr := "true"; else defStr := "false"; end if;
+    if val then valStr := "true"; else valStr := "false"; end if;
+
+    payload := "{\"type\":\"widget\",\"kind\":\"checkbox\"" +
+        ",\"name\":\"" + EscapeJsonStr(borrow name) + "\"" +
+        ",\"label\":\"" + EscapeJsonStr(borrow label) + "\"" +
+        ",\"default\":" + defStr +
+        ",\"value\":" + valStr + "}";
+    PrintLn("@@BLAISE_PAYLOAD@@:%s", payload);
+    return val;
+end WidgetCheckbox;
+
+function WidgetSelect(borrow name, label: String; borrow options: array of String; borrow defaultVal: String) return String is
+var
+    envKey, defV, val, payload: String;
+begin
+    envKey := NormalizeWidgetEnvKey(borrow name);
+    defV := defaultVal;
+    if (Length(borrow defV) = 0) and (Int32(Length(borrow options)) > 0) then
+        defV := options[0];
+    end if;
+
+    val := defV;
+    if HasEnv(envKey) then
+        val := GetEnv(envKey);
+    end if;
+
+    payload := "{\"type\":\"widget\",\"kind\":\"select\"" +
+        ",\"name\":\"" + EscapeJsonStr(borrow name) + "\"" +
+        ",\"label\":\"" + EscapeJsonStr(borrow label) + "\"" +
+        ",\"options\":" + StrArrayToJson(borrow options) +
+        ",\"default\":\"" + EscapeJsonStr(borrow defV) + "\"" +
+        ",\"value\":\"" + EscapeJsonStr(borrow val) + "\"}";
+    PrintLn("@@BLAISE_PAYLOAD@@:%s", payload);
+    return val;
+end WidgetSelect;
+
+function WidgetText(borrow name, label: String; borrow defaultVal: String) return String is
+var
+    envKey, val, payload: String;
+begin
+    envKey := NormalizeWidgetEnvKey(borrow name);
+    val := defaultVal;
+    if HasEnv(envKey) then
+        val := GetEnv(envKey);
+    end if;
+
+    payload := "{\"type\":\"widget\",\"kind\":\"text\"" +
+        ",\"name\":\"" + EscapeJsonStr(borrow name) + "\"" +
+        ",\"label\":\"" + EscapeJsonStr(borrow label) + "\"" +
+        ",\"default\":\"" + EscapeJsonStr(borrow defaultVal) + "\"" +
+        ",\"value\":\"" + EscapeJsonStr(borrow val) + "\"}";
+    PrintLn("@@BLAISE_PAYLOAD@@:%s", payload);
+    return val;
+end WidgetText;
+
+end blaise_nb.

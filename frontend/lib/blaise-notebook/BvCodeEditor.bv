@@ -3,11 +3,11 @@
     <!-- CODE EDITOR TOPBAR -->
     <div class="bv-editor-topbar">
       <div class="bv-editor-lang-tag">
-        <span class="lang-dot"></span>
-        <span class="lang-name">Object Pascal</span>
+        <span class="lang-dot" :class="{ 'lang-dot-delsafe': isDelSafe }"></span>
+        <span class="lang-name">{{ langDisplayName }}</span>
       </div>
       <div class="bv-editor-shortcuts">
-        <button type="button" class="btn-format-code" @click="formatCode" title="Format and tidy Pascal code (Shift + Alt + F)">
+        <button type="button" class="btn-format-code" @click="formatCode" title="Format and tidy code (Shift + Alt + F)">
           🪄 Format
         </button>
         <span class="shortcut-pill"><code>Shift + Alt + F</code> Format</span>
@@ -30,7 +30,7 @@
         <textarea
           b-ref="codeTextarea"
           class="bv-code-textarea"
-          :placeholder="placeholder"
+          :placeholder="effectivePlaceholder"
           spellcheck="false"
           autocapitalize="off"
           autocomplete="off"
@@ -72,6 +72,7 @@
   props:
     value: string = '';
     placeholder: string = '// Write your Object Pascal code here... (Shift + Enter to run)';
+    language: string = 'pascal';
     readonly: boolean = false;
 
   data:
@@ -94,6 +95,30 @@
       for i := 1 to count do
         arr.push(i);
       Result := arr;
+    end;
+
+    function isDelSafe: boolean;
+    begin
+      asm
+        return this.language === 'delsafe';
+      end;
+    end;
+
+    function langDisplayName: string;
+    begin
+      asm
+        return (this.language === 'delsafe') ? 'DelSafe (FPC)' : 'Object Pascal';
+      end;
+    end;
+
+    function effectivePlaceholder: string;
+    begin
+      asm
+        if (this.language === 'delsafe') {
+          return '// Write your DelSafe code here... (transpiled to Free Pascal, Shift + Enter to run)';
+        }
+        return this.placeholder || '// Write your Object Pascal code here... (Shift + Enter to run)';
+      end;
     end;
 
     function popupStyle: string;
@@ -123,6 +148,90 @@
 
         const kwProc = 'proc' + 'edure';
         const kwFunc = 'func' + 'tion';
+
+        if (this.language === 'delsafe') {
+          const DELSAFE_KEYWORDS = new Set([
+            'module', 'program', 'interface', 'implementation', 'initialization', 'finalization',
+            'import', 'as', 'public', 'private', 'extern', 'export', 'cdecl', 'pascal', 'stdcall',
+            'type', 'record', 'union', 'enum', 'trait', 'impl', 'array', 'of', 'set', 'map', 'distinct',
+            'packed', kwFunc, kwProc, 'is', 'contract', 'require', 'ensure', 'const', 'var', 'let',
+            'begin', 'end', 'if', 'then', 'else', 'while', 'do', 'for', 'in', 'to', 'downto',
+            'repeat', 'until', 'break', 'continue', 'match', 'with', 'case', 'return', 'asm',
+            'defer', 'errdefer', 'try', 'except', 'raise', 'unsafe', 'async', 'await', 'spawn', 'yield',
+            'take', 'borrow', 'mut', 'out', 'and', 'or', 'not', 'xor', 'shl', 'shr', 'implies',
+            'true', 'false', 'nil', 'mod', 'div', 'result', 'fn'
+          ]);
+
+          const DELSAFE_TYPES = new Set([
+            'int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64',
+            'byte', 'word', 'usize', 'isize', 'float32', 'float64', 'bool', 'char', 'string', 'cstr',
+            'option', 'result', 'box', 'span', 'readonlyspan', 'task', 'self',
+            'linearfit', 'nbdataframe'
+          ]);
+
+          const DELSAFE_BUILTINS = new Set([
+            'println', 'print', 'assert', 'length', 'charat', 'inttostr', 'floattostr',
+            'booltostr', 'strtoint', 'strtofloat', 'trystrtoint', 'trystrtofloat', 'setlength', 'sqrt',
+            'showtext', 'showtable', 'showchart', 'showchartwithoptions',
+            'widgetslider', 'widgetintslider', 'widgetcheckbox', 'widgetselect', 'widgettext',
+            'pyrun', 'pyeval', 'pyreset', 'showpydataframe', 'showpyserieschart', 'showpydataframechart',
+            'vecsum', 'vecmean', 'vecmin', 'vecmax', 'vecvariance', 'vecstddev', 'vecrange',
+            'veclinearregression', 'vecsummarytable',
+            'showpairstable', 'plotbar', 'plotline', 'plotarea', 'plotpie', 'plotscatter',
+            'dfcreate', 'dfattach', 'dffromcsv', 'dfaddfloatcol', 'dfaddintcol', 'dfaddstrcol',
+            'dfrowcount', 'dfcolcount', 'dfcolmean', 'dfcolsum', 'dfcolmin', 'dfcolmax',
+            'dfdescribe', 'dffilter', 'dftocsv', 'dfshowtable', 'dfplotline', 'dfplotbar', 'dfplotscatter',
+            'some', 'none', 'ok', 'err', 'filter', 'map', 'find', 'any', 'all', 'fold'
+          ]);
+
+          const dsRegex = new RegExp('(\\/\\/[^\\n]*|\\$"(?:\\\\.|[^"\\\\\\n])*(?:"|$)|"(?:\\\\.|[^"\\\\\\n])*(?:"|$)|\x27(?:\\\\.|[^\x27\\n])*(?:\x27|$)|@[A-Za-z_][A-Za-z0-9_]*|(?:\\$[0-9A-Fa-f]+|0[xX][0-9A-Fa-f]+|0[bB][01]+)\\b|\\b\\d+(?:_\\d+)*(?:\\.\\d+)?\\b|[A-Za-z_][A-Za-z0-9_]*|:=|=>|<=|>=|<>|\\.\\.|[^\\sA-Za-z0-9_"\x27]|\\s+)', 'g');
+          let out = '';
+          let m;
+          let prevToken = '';
+          while ((m = dsRegex.exec(val)) !== null) {
+            const t = m[0];
+            if (t.startsWith('//')) {
+              out += '<span class="tok-comment">' + escapeHtml(t) + '</span>';
+            } else if (t.startsWith('"') || t.startsWith('$"') || t.startsWith("'")) {
+              out += '<span class="tok-string">' + escapeHtml(t) + '</span>';
+            } else if (t.startsWith('@')) {
+              out += '<span class="tok-type">' + escapeHtml(t) + '</span>';
+            } else if (/^(\$[0-9A-Fa-f]+|0[xX][0-9A-Fa-f]+|0[bB][01]+|\b\d+(?:_\d+)*(?:\.\d+)?\b)$/.test(t)) {
+              out += '<span class="tok-num">' + escapeHtml(t) + '</span>';
+            } else if (/^[A-Za-z_]/.test(t)) {
+              const lower = t.toLowerCase();
+              if (DELSAFE_KEYWORDS.has(lower)) {
+                out += '<span class="tok-kw">' + escapeHtml(t) + '</span>';
+              } else if (DELSAFE_TYPES.has(lower)) {
+                out += '<span class="tok-type">' + escapeHtml(t) + '</span>';
+              } else {
+                let isCall = false;
+                let peekIdx = dsRegex.lastIndex;
+                while (peekIdx < val.length && (val.charAt(peekIdx) === ' ' || val.charAt(peekIdx) === '\t')) {
+                  peekIdx++;
+                }
+                if (peekIdx < val.length && val.charAt(peekIdx) === '(') {
+                  isCall = true;
+                }
+                if (isCall || DELSAFE_BUILTINS.has(lower) || prevToken === '.') {
+                  out += '<span class="tok-func">' + escapeHtml(t) + '</span>';
+                } else {
+                  out += escapeHtml(t);
+                }
+              }
+            } else if (t === ':=' || t === '=>' || t === '<=' || t === '>=' || t === '<>') {
+              out += '<span class="tok-op">' + escapeHtml(t) + '</span>';
+            } else {
+              out += escapeHtml(t);
+            }
+            if (t.trim().length > 0) {
+              prevToken = t.trim();
+            }
+          }
+
+          hl.innerHTML = out + (val.endsWith('\n') ? ' ' : '');
+          return;
+        }
 
         const PASCAL_KEYWORDS = new Set([
           'program', 'unit', 'interface', 'implementation', 'uses', 'var', 'const', 'type',
@@ -202,6 +311,46 @@
         const ta = this.$refs ? this.$refs.codeTextarea : null;
         const currentVal = ta ? ta.value : (this.value || '');
         if (!currentVal || !currentVal.trim()) return;
+
+        if (this.language === 'delsafe') {
+          function runDelSafeFormatter(code) {
+            const lines = code.split('\n');
+            const out = [];
+            let indentLevel = 0;
+            for (let i = 0; i < lines.length; i++) {
+              const trimmed = lines[i].trim();
+              if (!trimmed) { out.push(''); continue; }
+              const low = trimmed.toLowerCase();
+              if (low.startsWith('end ') || low === 'end' || low.startsWith('end;') || low.startsWith('end.') ||
+                  low.startsWith('until ') || low === 'else' || low.startsWith('else ') ||
+                  low === 'except' || low.startsWith('except ') || low === 'implementation') {
+                if (indentLevel > 0) indentLevel--;
+              } else if (low === 'begin' || low === 'var' || low === 'const' || low === 'type') {
+                // keep top-level section headers aligned
+              }
+              out.push('  '.repeat(indentLevel) + trimmed);
+              if (low === 'begin' || low.endsWith(' do') || low.endsWith(' then') ||
+                  low.endsWith(' is') || low === 'else' || low.endsWith(' else') ||
+                  low === 'record' || low.endsWith(' record') || low === 'enum' || low.endsWith(' enum') ||
+                  low === 'try' || low === 'unsafe' || low === 'repeat' || low === 'var' || low === 'const' || low === 'type') {
+                indentLevel++;
+              }
+            }
+            return out.join('\n');
+          }
+          const formattedDs = runDelSafeFormatter(currentVal);
+          if (formattedDs === currentVal) return;
+          if (ta) {
+            const oldStart = ta.selectionStart;
+            ta.value = formattedDs;
+            ta.selectionStart = ta.selectionEnd = Math.min(oldStart, formattedDs.length);
+          }
+          this.updateLines();
+          if (this.$emit) {
+            this.$emit('input', formattedDs);
+          }
+          return;
+        }
 
         function runPascalFormatter(code) {
           if (!code || typeof code !== 'string') return '';
@@ -431,6 +580,127 @@
           return;
         }
 
+        if (this.language === 'delsafe') {
+          if (!window.__BLAISE_DELSAFE_AUTOCOMPLETE_CATALOG__) {
+            const makeItem = (label, kind, badge, detail, insertText) => {
+              const it = new Object();
+              it['label'] = label;
+              it['kind'] = kind;
+              it['badge'] = badge;
+              it['detail'] = detail;
+              it['insertText'] = insertText;
+              it['selected'] = false;
+              return it;
+            };
+            const kwProc = 'proc' + 'edure';
+            const kwFunc = 'func' + 'tion';
+            const dsCat = [];
+            // BlaiseNotebook DelSafe helpers
+            dsCat.push(makeItem('ShowChart', 'func', 'F', '(title, chartType, dataJson) Render Chart.js plot', 'ShowChart("$0", "bar", "{}");'));
+            dsCat.push(makeItem('ShowChartWithOptions', 'func', 'F', '(title, chartType, dataJson, optionsJson)', 'ShowChartWithOptions("$0", "line", "{}", "{}");'));
+            dsCat.push(makeItem('ShowTable', 'func', 'F', '(title, columnsJson, rowsJson) Render DataGrid Pro', 'ShowTable("$0", "[]", "[]");'));
+            dsCat.push(makeItem('ShowText', 'func', 'F', '(text) Output text line', 'ShowText("$0");'));
+            // Zero-JSON Chart & Table helpers
+            dsCat.push(makeItem('ShowPairsTable', 'func', 'F', '(title, labelCol, valCol, labels, values)', 'ShowPairsTable("$0", "Label", "Value", [], []);'));
+            dsCat.push(makeItem('PlotBar', 'func', 'F', '(title, seriesLabel, labels, values)', 'PlotBar("$0", "Series", [], []);'));
+            dsCat.push(makeItem('PlotLine', 'func', 'F', '(title, seriesLabel, labels, values)', 'PlotLine("$0", "Series", [], []);'));
+            dsCat.push(makeItem('PlotArea', 'func', 'F', '(title, seriesLabel, labels, values)', 'PlotArea("$0", "Series", [], []);'));
+            dsCat.push(makeItem('PlotPie', 'func', 'F', '(title, labels, values)', 'PlotPie("$0", [], []);'));
+            dsCat.push(makeItem('PlotScatter', 'func', 'F', '(title, seriesLabel, xs, ys)', 'PlotScatter("$0", "Points", [], []);'));
+            // Native Vector & Statistics helpers
+            dsCat.push(makeItem('VecSum', 'func', 'F', '(xs) Sum of Float64 vector', 'VecSum($0)'));
+            dsCat.push(makeItem('VecMean', 'func', 'F', '(xs) Mean of Float64 vector', 'VecMean($0)'));
+            dsCat.push(makeItem('VecMin', 'func', 'F', '(xs) Minimum of Float64 vector', 'VecMin($0)'));
+            dsCat.push(makeItem('VecMax', 'func', 'F', '(xs) Maximum of Float64 vector', 'VecMax($0)'));
+            dsCat.push(makeItem('VecVariance', 'func', 'F', '(xs) Sample variance of vector', 'VecVariance($0)'));
+            dsCat.push(makeItem('VecStdDev', 'func', 'F', '(xs) Sample std dev of vector', 'VecStdDev($0)'));
+            dsCat.push(makeItem('VecRange', 'func', 'F', '(count, start, step) Generate Float64 vector', 'VecRange($0, 1.0, 1.0)'));
+            dsCat.push(makeItem('VecLinearRegression', 'func', 'F', '(xs, ys) OLS fit returning LinearFit', 'VecLinearRegression(borrow $0, borrow ys)'));
+            dsCat.push(makeItem('VecSummaryTable', 'func', 'F', '(title, xs) Render stats summary table', 'VecSummaryTable("$0", borrow xs);'));
+            // Ergonomic DataFrame helpers (shared Python daemon)
+            dsCat.push(makeItem('DfCreate', 'func', 'F', '(varName) Create Pandas DataFrame handle', 'DfCreate("$0")'));
+            dsCat.push(makeItem('DfAttach', 'func', 'F', '(varName) Attach to existing daemon DataFrame', 'DfAttach("$0")'));
+            dsCat.push(makeItem('DfFromCSV', 'func', 'F', '(varName, filePath) Load CSV into DataFrame', 'DfFromCSV("$0", "data.csv")'));
+            dsCat.push(makeItem('DfAddFloatCol', 'func', 'F', '(df, colName, values)', 'DfAddFloatCol(borrow df, "$0", []);'));
+            dsCat.push(makeItem('DfAddIntCol', 'func', 'F', '(df, colName, values)', 'DfAddIntCol(borrow df, "$0", []);'));
+            dsCat.push(makeItem('DfAddStrCol', 'func', 'F', '(df, colName, values)', 'DfAddStrCol(borrow df, "$0", []);'));
+            dsCat.push(makeItem('DfRowCount', 'func', 'F', '(df) Return DataFrame row count', 'DfRowCount(borrow $0)'));
+            dsCat.push(makeItem('DfColCount', 'func', 'F', '(df) Return DataFrame column count', 'DfColCount(borrow $0)'));
+            dsCat.push(makeItem('DfColMean', 'func', 'F', '(df, colName) Column mean', 'DfColMean(borrow df, "$0")'));
+            dsCat.push(makeItem('DfColSum', 'func', 'F', '(df, colName) Column sum', 'DfColSum(borrow df, "$0")'));
+            dsCat.push(makeItem('DfColMin', 'func', 'F', '(df, colName) Column min', 'DfColMin(borrow df, "$0")'));
+            dsCat.push(makeItem('DfColMax', 'func', 'F', '(df, colName) Column max', 'DfColMax(borrow df, "$0")'));
+            dsCat.push(makeItem('DfDescribe', 'func', 'F', '(df) Return pandas describe() text', 'DfDescribe(borrow $0)'));
+            dsCat.push(makeItem('DfFilter', 'func', 'F', '(df, newVarName, expr) Query filter', 'DfFilter(borrow df, "filtered", "$0")'));
+            dsCat.push(makeItem('DfToCSV', 'func', 'F', '(df, filePath) Save DataFrame as CSV', 'DfToCSV(borrow df, "$0");'));
+            dsCat.push(makeItem('DfShowTable', 'func', 'F', '(df, title, maxRows) Render DataGrid Pro', 'DfShowTable(borrow df, "$0", 20);'));
+            dsCat.push(makeItem('DfPlotLine', 'func', 'F', '(df, xCol, yCol, title) Line chart', 'DfPlotLine(borrow df, "$0", "y", "Line");'));
+            dsCat.push(makeItem('DfPlotBar', 'func', 'F', '(df, xCol, yCol, title) Bar chart', 'DfPlotBar(borrow df, "$0", "y", "Bar");'));
+            dsCat.push(makeItem('DfPlotScatter', 'func', 'F', '(df, xCol, yCol, title) Scatter plot', 'DfPlotScatter(borrow df, "$0", "y", "Scatter");'));
+            // Inline Interactive Widgets (Milestone 7.1)
+            dsCat.push(makeItem('WidgetSlider', 'func', 'F', '(name, label, min, max, step, default) Float slider widget', 'WidgetSlider("$0", "Label", 0.0, 10.0, 0.5, 5.0)'));
+            dsCat.push(makeItem('WidgetIntSlider', 'func', 'F', '(name, label, min, max, step, default) Int slider widget', 'WidgetIntSlider("$0", "Count", 1, 20, 1, 5)'));
+            dsCat.push(makeItem('WidgetCheckbox', 'func', 'F', '(name, label, default) Checkbox widget', 'WidgetCheckbox("$0", "Enable", true)'));
+            dsCat.push(makeItem('WidgetSelect', 'func', 'F', '(name, label, options, default) Dropdown widget', 'WidgetSelect("$0", "Mode", ["bar", "line"], "bar")'));
+            dsCat.push(makeItem('WidgetText', 'func', 'F', '(name, label, default) Text input widget', 'WidgetText("$0", "Text", "hello")'));
+            // Raw Python daemon bridge
+            dsCat.push(makeItem('PyRun', 'func', 'F', '(code) Run Python in shared daemon', 'PyRun("$0");'));
+            dsCat.push(makeItem('PyEval', 'func', 'F', '(expr) Evaluate Python expression', 'PyEval("$0")'));
+            dsCat.push(makeItem('PyReset', 'func', 'F', '() Reset shared Python daemon', 'PyReset();'));
+            dsCat.push(makeItem('ShowPyDataFrame', 'func', 'F', '(varName, title, maxRows)', 'ShowPyDataFrame("$0", "DataFrame", 20);'));
+            dsCat.push(makeItem('ShowPySeriesChart', 'func', 'F', '(varName, title, chartType)', 'ShowPySeriesChart("$0", "Series", "line");'));
+            dsCat.push(makeItem('ShowPyDataFrameChart', 'func', 'F', '(varName, xCol, yCol, title, chartType)', 'ShowPyDataFrameChart("$0", "x", "y", "Chart", "line");'));
+            dsCat.push(makeItem('PrintLn', 'func', 'F', '(fmt, args...) Formatted output', 'PrintLn("$0");'));
+            // Keywords
+            dsCat.push(makeItem('import', 'keyword', 'K', 'keyword - Import DelSafe module', 'import $0;'));
+            dsCat.push(makeItem('let', 'keyword', 'K', 'keyword - Immutable binding', 'let $0: Int32 := 0;'));
+            dsCat.push(makeItem('var', 'keyword', 'K', 'keyword - Mutable variable declaration', 'var\n  $0: Int32;'));
+            dsCat.push(makeItem('borrow', 'keyword', 'K', 'keyword - Immutable borrow', 'borrow $0'));
+            dsCat.push(makeItem('mut borrow', 'keyword', 'K', 'keyword - Exclusive mutable borrow', 'mut borrow $0'));
+            dsCat.push(makeItem('if', 'keyword', 'K', 'keyword - Conditional with end if', 'if $0 then\n  \nend if;'));
+            dsCat.push(makeItem('for', 'keyword', 'K', 'keyword - For loop with end for', 'for $0 := 0 to 10 do\n  \nend for;'));
+            dsCat.push(makeItem('while', 'keyword', 'K', 'keyword - While loop with end while', 'while $0 do\n  \nend while;'));
+            dsCat.push(makeItem('match', 'keyword', 'K', 'keyword - Pattern match', 'match $0 do\n  \nend match;'));
+            dsCat.push(makeItem('record', 'keyword', 'K', 'keyword - Record type', 'record\n  $0\nend record;'));
+            dsCat.push(makeItem(kwFunc, 'keyword', 'K', 'keyword - Declare a ' + kwFunc, kwFunc + ' $0() return Int32 is\nbegin\n  return 0;\nend ;'));
+            dsCat.push(makeItem(kwProc, 'keyword', 'K', 'keyword - Declare a ' + kwProc, kwProc + ' $0() is\nbegin\n  \nend ;'));
+            // Types
+            dsCat.push(makeItem('LinearFit', 'type', 'T', 'type - OLS result (slope, intercept, r2, ok)', 'LinearFit'));
+            dsCat.push(makeItem('NbDataFrame', 'type', 'T', 'type - Handle to shared Python DataFrame', 'NbDataFrame'));
+            dsCat.push(makeItem('Int32', 'type', 'T', 'type - Signed 32-bit integer', 'Int32'));
+            dsCat.push(makeItem('Int64', 'type', 'T', 'type - Signed 64-bit integer', 'Int64'));
+            dsCat.push(makeItem('Float64', 'type', 'T', 'type - 64-bit IEEE float', 'Float64'));
+            dsCat.push(makeItem('Bool', 'type', 'T', 'type - Boolean (true / false)', 'Bool'));
+            dsCat.push(makeItem('String', 'type', 'T', 'type - UTF-8 string', 'String'));
+            dsCat.push(makeItem('Option<T>', 'type', 'T', 'type - Optional value (Some / None)', 'Option<$0>'));
+            dsCat.push(makeItem('Result<T, E>', 'type', 'T', 'type - Fallible value (Ok / Err)', 'Result<$0, String>'));
+            dsCat.push(makeItem('Span<T>', 'type', 'T', 'type - Zero-copy slice view', 'Span<$0>'));
+            window.__BLAISE_DELSAFE_AUTOCOMPLETE_CATALOG__ = dsCat;
+          }
+
+          const dsCatalog = window.__BLAISE_DELSAFE_AUTOCOMPLETE_CATALOG__;
+          const dsMatches = isDotMode
+            ? dsCatalog.filter((item) => item.kind === 'method' && item.label.toLowerCase().startsWith(query))
+            : dsCatalog.filter((item) => item.label.toLowerCase().includes(query));
+
+          if (!dsMatches || dsMatches.length === 0) {
+            this.showSuggestions = false;
+            return;
+          }
+          for (let i = 0; i < dsMatches.length; i++) {
+            dsMatches[i].selected = (i === 0);
+          }
+          this.suggestions = dsMatches;
+          this.selectedSuggestionIndex = 0;
+          const dsLines = textBefore.split('\n');
+          const dsLineIndex = dsLines.length - 1;
+          const dsColIndex = dsLines[dsLineIndex].length;
+          this.popupTop = (dsLineIndex + 1) * 20 + 8 - ta.scrollTop;
+          this.popupLeft = Math.max(12, Math.min(dsColIndex * 7.8 + 12 - ta.scrollLeft, 380));
+          this.showSuggestions = true;
+          return;
+        }
+
         if (!window.__BLAISE_AUTOCOMPLETE_CATALOG__) {
           const makeItem = (label, kind, badge, detail, insertText) => {
             const it = new Object();
@@ -495,6 +765,11 @@
           cat.push(makeItem('PyRun', 'func', 'F', '(PyCode) Execute Python in persistent kernel', "PyRun('$0');"));
           cat.push(makeItem('PyEval', 'func', 'F', '(PyExpr) Evaluate Python expression', "PyEval('$0')"));
           cat.push(makeItem('PyReset', 'func', 'F', '() Reset persistent Python kernel', 'PyReset;'));
+          cat.push(makeItem('WidgetSlider', 'func', 'F', '(Name, Label, Min, Max, Step, Default) Interactive float slider', "WidgetSlider('$0', 'Label', 0.0, 10.0, 0.5, 5.0)"));
+          cat.push(makeItem('WidgetIntSlider', 'func', 'F', '(Name, Label, Min, Max, Step, Default) Interactive int slider', "WidgetIntSlider('$0', 'Count', 1, 20, 1, 5)"));
+          cat.push(makeItem('WidgetCheckbox', 'func', 'F', '(Name, Label, Default) Interactive checkbox widget', "WidgetCheckbox('$0', 'Enable', True)"));
+          cat.push(makeItem('WidgetSelect', 'func', 'F', '(Name, Label, Options, Default) Interactive dropdown widget', "WidgetSelect('$0', 'Mode', ['line', 'bar'], 'line')"));
+          cat.push(makeItem('WidgetText', 'func', 'F', '(Name, Label, Default) Interactive text input widget', "WidgetText('$0', 'Text', 'hello')"));
           cat.push(makeItem('Length', 'func', 'F', '(S) Return length of string or array', 'Length($0)'));
           cat.push(makeItem('Assigned', 'func', 'F', '(P) Test if pointer is not nil', 'Assigned($0)'));
 
@@ -757,6 +1032,11 @@
     end;
 
   watch:
+    procedure language(newVal: string);
+    begin
+      this.updateHighlight();
+    end;
+
     procedure value(newVal: string);
     begin
       asm
@@ -819,6 +1099,10 @@
     height: 8px;
     border-radius: 50%;
     background: #3b82f6;
+  }
+
+  .lang-dot-delsafe {
+    background: #8b5cf6;
   }
 
   .lang-name {

@@ -23,6 +23,9 @@ Level 3: Modern Data Science & AI in Pascal
   ├── Example 7: Advanced Workflows, Python Interop & Projects (07_advanced_workflows_and_python_interop.bynb)
   ├── Example 8: Advanced Scientific Charts & Fluent Analytics (08_advanced_charts_and_fluent_analytics.bynb)
   └── Example 9: Classification Models & Model Evaluation Metrics (09_classification_and_model_evaluation.bynb)
+
+Polyglot Bonus (Optional DelSafe + Object Pascal)
+  └── Polyglot DelSafe + Pascal Demo (demo_delsafe.bynb)
 ```
 
 ---
@@ -79,14 +82,22 @@ Level 3: Modern Data Science & AI in Pascal
 
 ---
 
+### 🛡️ Polyglot Bonus (Optional DelSafe Compiler)
+
+#### [Polyglot DelSafe + Pascal Demo](demo_delsafe.bynb)
+- **Topics covered:** Writing idiomatic inline-`let` DelSafe cells (`VecRange`, `VecLinearRegression`, `ShowPairsTable`, `PlotBar`) transpiled to the Free Pascal backend via `blaise_nb.dels`, and sharing a live Pandas DataFrame (`shared_metrics`) created in Object Pascal (`TPyDataFrame`) directly with DelSafe (`DfAttach`).
+- **Prerequisite:** Optional `delsafec` compiler detected from `BLAISE_DELSAFE_EXE`, `PATH`, or a sibling `../DelSafe/bin` directory.
+
+---
+
 
 ## 🚀 How to Open an Example Notebook
 
 1. Launch BlaiseNotebook:
    ```bash
-   cd frontend
-   bv mormot run
+   bvnb run
    ```
+   *(Or inside `frontend/`: `bv mormot run`)*
 2. Open your browser at **`http://localhost:8090/`**.
 3. In the top toolbar, click **📁 Project** -> **📂 Open Project (.bynb)**.
 4. Select any `.bynb` file from this `examples/` folder.

@@ -22,6 +22,21 @@
       </div>
 
       <div class="header-right">
+        <!-- LIVE RESOURCE TELEMETRY PILL -->
+        <div
+          b-if="telemetryAvailable && kernelStatus !== 'disconnected'"
+          class="kernel-telemetry-pill"
+          :title="'Session: ' + sessionId + ' (daemon :' + daemonPort + ', ' + activeSessions + ' active) | Python RAM: ' + telemetryRamMb + ' MB | Vars: ' + telemetryVars + ' (' + telemetryDfs + ' DataFrames) | Uptime: ' + telemetryUptimeS + 's | Last compile: ' + (telemetryCacheHit ? '0 ms (cache hit)' : telemetryCompileMs + ' ms')"
+        >
+          <span>🔌 :{{ daemonPort }}</span>
+          <span class="tel-sep">·</span>
+          <span>🧠 {{ telemetryRamMb }} MB</span>
+          <span class="tel-sep">·</span>
+          <span>📦 {{ telemetryVars }} vars</span>
+          <span class="tel-sep">·</span>
+          <span>⚡ {{ telemetryCacheHit ? '0ms cache' : (telemetryCompileMs + 'ms') }}</span>
+        </div>
+
         <!-- KERNEL STATUS BADGE -->
         <div class="kernel-status-pill" :class="kernelStatusClass">
           <span class="kernel-status-dot"></span>
@@ -44,6 +59,9 @@
         </button>
         <button class="tb-btn" @click="addCodeCell" title="Add Object Pascal code cell">
           ➕ Pascal Code
+        </button>
+        <button class="tb-btn" @click="addDelSafeCell" title="Add DelSafe code cell (FPC backend)">
+          🛡️ DelSafe Code
         </button>
         <button class="tb-btn" @click="addMarkdownCell" title="Add Markdown documentation cell">
           ➕ Documentation
@@ -204,6 +222,7 @@
           :total="cells.length"
           @run="executeCell"
           @stop="stopCell"
+          @widget-change="onCellWidgetChange"
           @move-up="moveCellUp"
           @move-down="moveCellDown"
           @insert-below="insertBelowIndex"
@@ -229,6 +248,7 @@
       <!-- BOTTOM INSERTION BUTTONS -->
       <div class="canvas-bottom-inserter">
         <button class="btn-large-add" @click="addCodeCell">➕ Add Code Cell</button>
+        <button class="btn-large-add" @click="addDelSafeCell">🛡️ Add DelSafe Cell</button>
         <button class="btn-large-add" @click="addMarkdownCell">📝 Add Markdown Cell</button>
         <button class="btn-large-add btn-large-snippet" @click="openSnippetsModal">📚 Insert Code Recipe</button>
       </div>
@@ -270,7 +290,7 @@
             <div b-for="item in trashList" :key="item.id" class="trash-item-row">
               <div class="trash-item-info">
                 <span class="trash-item-type-badge" :class="'badge-' + item.type">
-                  {{ item.type === 'code' ? '⚡ Pascal' : '📝 Markdown' }}
+                  {{ item.type === 'code' ? (item.cell && item.cell.language === 'delsafe' ? '🛡️ DelSafe' : '⚡ Pascal') : '📝 Markdown' }}
                 </span>
                 <span class="trash-item-index">Original position: #{{ item.originalIndex + 1 }}</span>
                 <span class="trash-item-time">{{ item.deletedTime }}</span>
@@ -352,6 +372,13 @@
               @click="setSnippetCategory('math')"
             >
               🧮 Math & System
+            </button>
+            <button
+              class="snippet-cat-pill"
+              :class="{ 'cat-active': snippetCategory === 'delsafe' }"
+              @click="setSnippetCategory('delsafe')"
+            >
+              🛡️ DelSafe
             </button>
           </div>
         </div>
@@ -436,6 +463,16 @@
     undoToastMessage: string = '';
     cells: JSValue = [];
     executionCounter: integer = 0;
+    telemetryAvailable: boolean = false;
+    telemetryRamMb: JSValue = 0;
+    telemetryVars: integer = 0;
+    telemetryDfs: integer = 0;
+    telemetryUptimeS: integer = 0;
+    telemetryCompileMs: integer = 0;
+    telemetryCacheHit: boolean = false;
+    sessionId: string = 'default';
+    daemonPort: integer = 9099;
+    activeSessions: integer = 1;
 
   computed:
     function isKernelBusy: boolean;
@@ -631,6 +668,8 @@
               const curC = this.cells[i];
               const prevC = targetPreviousCells[i];
               if (curC && prevC && curC.id === prevC.id) {
+                curC.type = prevC.type;
+                curC.language = prevC.language;
                 curC.source = prevC.source;
                 curC.status = prevC.status;
                 curC.outputs = prevC.outputs;
@@ -673,6 +712,8 @@
               const curC = this.cells[i];
               const nxtC = targetNextCells[i];
               if (curC && nxtC && curC.id === nxtC.id) {
+                curC.type = nxtC.type;
+                curC.language = nxtC.language;
                 curC.source = nxtC.source;
                 curC.status = nxtC.status;
                 curC.outputs = nxtC.outputs;
@@ -1117,6 +1158,147 @@
               '  ResultValue := PyEval(\'round(det, 4)\');\n' +
               '  Writeln(\'Value returned to Object Pascal variable: \', ResultValue);\n' +
               'end.'
+          },
+          {
+            id: 'snip_delsafe_stats_chart',
+            icon: '🛡️',
+            title: 'DelSafe Native Stats, Table & Chart.js',
+            category: 'delsafe',
+            categoryLabel: 'DelSafe (FPC)',
+            unitTag: 'blaise_nb.dels',
+            language: 'delsafe',
+            cellType: 'code',
+            description: 'Computes summary metrics in memory-safe DelSafe using zero-JSON helpers (VecSum, VecMean, VecStdDev, ShowPairsTable, PlotBar).',
+            code:
+              '// DelSafe cell (auto-imports blaise_nb, transpiled to Free Pascal)\n' +
+              'let labels: array of String := ["Q1", "Q2", "Q3", "Q4", "Q5"];\n' +
+              'let scores: array of Float64 := [18.5, 24.0, 31.2, 27.8, 39.5];\n' +
+              '\n' +
+              'PrintLn("Total: %.2f | Mean: %.2f | StdDev: %.2f", VecSum(borrow scores), VecMean(borrow scores), VecStdDev(borrow scores));\n' +
+              'ShowPairsTable("Quarterly Throughput (DelSafe)", "Period", "Score", borrow labels, borrow scores);\n' +
+              'PlotBar("Throughput by Period (DelSafe)", "Score", borrow labels, borrow scores);'
+          },
+          {
+            id: 'snip_delsafe_linreg_scatter',
+            icon: '📈',
+            title: 'DelSafe Linear Regression & Scatter Plot',
+            category: 'delsafe',
+            categoryLabel: 'DelSafe (FPC)',
+            unitTag: 'blaise_nb.dels',
+            language: 'delsafe',
+            cellType: 'code',
+            description: 'Fits an OLS linear model natively in DelSafe using VecRange and VecLinearRegression, displaying a summary table and scatter plot.',
+            code:
+              'let xs := VecRange(6, 1.0, 1.0);\n' +
+              'let ys: array of Float64 := [12.0, 17.5, 24.2, 29.8, 35.1, 41.6];\n' +
+              'let fit := VecLinearRegression(borrow xs, borrow ys);\n' +
+              '\n' +
+              'PrintLn("Slope: %.3f | Intercept: %.3f | R^2: %.4f", fit.slope, fit.intercept, fit.r2);\n' +
+              'VecSummaryTable("Y Distribution Summary", borrow ys);\n' +
+              'PlotScatter("X vs Y Observations (DelSafe)", "Observed", borrow xs, borrow ys);'
+          },
+          {
+            id: 'snip_delsafe_python_shared',
+            icon: '🐍',
+            title: 'DelSafe + Shared Python Pandas DataFrame',
+            category: 'delsafe',
+            categoryLabel: 'DelSafe (FPC)',
+            unitTag: 'blaise_nb + Python',
+            language: 'delsafe',
+            cellType: 'code',
+            description: 'Creates and analyzes a Pandas DataFrame in the shared Python daemon using ergonomic NbDataFrame helpers.',
+            code:
+              'let df := DfCreate("shared_ds");\n' +
+              'DfAddStrCol(borrow df, "Month", ["Jan", "Feb", "Mar", "Apr"]);\n' +
+              'DfAddFloatCol(borrow df, "Revenue", [12.5, 19.2, 24.8, 31.0]);\n' +
+              '\n' +
+              'PrintLn("Rows: %d | Mean Revenue: %.2f", DfRowCount(borrow df), DfColMean(borrow df, "Revenue"));\n' +
+              'DfShowTable(borrow df, "Shared DataFrame (via DelSafe)", 10);\n' +
+              'DfPlotLine(borrow df, "Month", "Revenue", "Revenue Trend (DelSafe -> Python)");'
+          },
+          {
+            id: 'snip_widgets_pascal',
+            icon: '🎛️',
+            title: 'Interactive Sine Wave Explorer (Pascal Widgets)',
+            category: 'charts',
+            categoryLabel: 'Interactive Widgets',
+            unitTag: 'BlaiseOutput',
+            language: 'pascal',
+            cellType: 'code',
+            description: 'Move sliders, switch chart type, or toggle summary table — re-runs instantaneously via the 0ms SHA-1 cache without recompiling!',
+            code:
+              'var\n' +
+              '  Amp, Freq: Double;\n' +
+              '  Points, i: Integer;\n' +
+              '  ChartKind, LabelsJson, ValsJson, RowsJson: string;\n' +
+              '  ShowTbl: Boolean;\n' +
+              '  X, Y: Double;\n' +
+              '  FS: TFormatSettings;\n' +
+              'begin\n' +
+              '  Amp := WidgetSlider(\'amp\', \'Amplitude\', 0.5, 5.0, 0.5, 2.0);\n' +
+              '  Freq := WidgetSlider(\'freq\', \'Frequency\', 0.5, 4.0, 0.5, 1.0);\n' +
+              '  Points := WidgetIntSlider(\'pts\', \'Samples\', 12, 60, 4, 24);\n' +
+              '  ChartKind := WidgetSelect(\'kind\', \'Chart Type\', [\'line\', \'bar\'], \'line\');\n' +
+              '  ShowTbl := WidgetCheckbox(\'tbl\', \'Show Data Table\', false);\n' +
+              '\n' +
+              '  FS := DefaultFormatSettings;\n' +
+              '  FS.DecimalSeparator := \'.\';\n' +
+              '  LabelsJson := \'[\'; ValsJson := \'[\'; RowsJson := \'[\';\n' +
+              '  for i := 0 to Points - 1 do\n' +
+              '  begin\n' +
+              '    X := (i / (Points - 1)) * 2.0 * Pi;\n' +
+              '    Y := Amp * Sin(Freq * X);\n' +
+              '    if i > 0 then begin LabelsJson := LabelsJson + \',\'; ValsJson := ValsJson + \',\'; RowsJson := RowsJson + \',\'; end;\n' +
+              '    LabelsJson := LabelsJson + \'"\' + IntToStr(i) + \'"\';\n' +
+              '    ValsJson := ValsJson + FormatFloat(\'0.000\', Y, FS);\n' +
+              '    RowsJson := RowsJson + \'[\' + IntToStr(i) + \',\' + FormatFloat(\'0.000\', X, FS) + \',\' + FormatFloat(\'0.000\', Y, FS) + \']\';\n' +
+              '  end;\n' +
+              '  LabelsJson := LabelsJson + \']\'; ValsJson := ValsJson + \']\'; RowsJson := RowsJson + \']\';\n' +
+              '\n' +
+              '  ShowChart(\'Interactive Wave (A=\' + FormatFloat(\'0.0\', Amp, FS) + \', f=\' + FormatFloat(\'0.0\', Freq, FS) + \')\', ChartKind,\n' +
+              '    \'{"labels":\' + LabelsJson + \',"datasets":[{"label":"sin(x)","data":\' + ValsJson + \',"borderColor":"#8b5cf6","backgroundColor":"rgba(139,92,246,0.35)","tension":0.35}]}\');\n' +
+              '  if ShowTbl then\n' +
+              '    ShowTable(\'Wave Samples\', [\'Index\', \'X (rad)\', \'Y\'], RowsJson);\n' +
+              'end;'
+          },
+          {
+            id: 'snip_widgets_delsafe',
+            icon: '🎛️',
+            title: 'Interactive Curve & Stats Explorer (DelSafe Widgets)',
+            category: 'delsafe',
+            categoryLabel: 'DelSafe Widgets',
+            unitTag: 'blaise_nb.dels',
+            language: 'delsafe',
+            cellType: 'code',
+            description: 'Idiomatic inline-let DelSafe cell with interactive sliders, dropdown, and checkbox — re-runs in 0ms compile cache!',
+            code:
+              'let scale := WidgetSlider("scale", "Scale Factor", 0.5, 4.0, 0.5, 1.5);\n' +
+              'let count := WidgetIntSlider("count", "Points", 4, 16, 2, 8);\n' +
+              'let mode := WidgetSelect("mode", "Chart Type", ["bar", "line", "area"], "bar");\n' +
+              'let showStats := WidgetCheckbox("stats", "Show Summary Table", true);\n' +
+              '\n' +
+              'let xs := VecRange(count, 1.0, 1.0);\n' +
+              'var ys: array of Float64;\n' +
+              'var labels: array of String;\n' +
+              'SetLength(ys, count);\n' +
+              'SetLength(labels, count);\n' +
+              'var i: Int32 := 0;\n' +
+              'while i < count do\n' +
+              '    labels[i] := "X" + IntToStr(i + 1);\n' +
+              '    ys[i] := xs[i] * xs[i] * scale;\n' +
+              '    i := i + 1;\n' +
+              'end while;\n' +
+              '\n' +
+              'if mode = "bar" then\n' +
+              '    PlotBar("Quadratic Curve (DelSafe)", "Scaled", borrow labels, borrow ys);\n' +
+              'else if mode = "area" then\n' +
+              '    PlotArea("Quadratic Curve (DelSafe)", "Scaled", borrow labels, borrow ys);\n' +
+              'else\n' +
+              '    PlotLine("Quadratic Curve (DelSafe)", "Scaled", borrow labels, borrow ys);\n' +
+              'end if;\n' +
+              'if showStats then\n' +
+              '    VecSummaryTable("Scaled Series Summary", borrow ys);\n' +
+              'end if;'
           }
         ];
         this.filterSnippetsCatalog();
@@ -1210,7 +1392,7 @@
         this.pushHistory('Insert recipe: ' + (rawR.title || 'Snippet'));
 
         const makeCell = this.createCell || window.bvCreateCell;
-        const newCell = makeCell(rawR.cellType || 'code', rawR.code || '');
+        const newCell = makeCell(rawR.cellType || 'code', rawR.code || '', rawR.language || 'pascal');
 
         let targetIdx = this.snippetInsertTargetIdx;
         if (typeof targetIdx !== 'number' || targetIdx < 0 || targetIdx > this.cells.length) {
@@ -1249,19 +1431,24 @@
         this.isDashboardMode = !this.isDashboardMode;
       end;
     end;
-    procedure createCell(const AType: string; const ASource: string);
+    procedure createCell(const AType: string; const ASource: string; const ALang: string = 'pascal');
     begin
       asm
         const newId = 'cell_' + Math.random().toString(36).substring(2, 9);
-        return {
+        const cellType = AType || 'code';
+        const c = {
           id: newId,
-          type: AType,
+          type: cellType,
           source: ASource || '',
           execution_count: 0,
           status: 'idle',
           execution_time_ms: 0,
           outputs: []
         };
+        if (cellType === 'code') {
+          c.language = ALang || 'pascal';
+        }
+        return c;
       end;
     end;
 
@@ -1271,7 +1458,18 @@
     begin
       asm
         this.pushHistory('Add code cell');
-        const c = (this.createCell || window.bvCreateCell)('code', '// New Object Pascal code block\n');
+        const c = (this.createCell || window.bvCreateCell)('code', '// New Object Pascal code block\n', 'pascal');
+        this.cells.push(c);
+      end;
+    end;
+
+    procedure addDelSafeCell;
+    var
+      newCell: JSValue;
+    begin
+      asm
+        this.pushHistory('Add DelSafe code cell');
+        const c = (this.createCell || window.bvCreateCell)('code', '// New DelSafe code block (FPC backend)\nPrintLn("Hello from DelSafe!");\n', 'delsafe');
         this.cells.push(c);
       end;
     end;
@@ -1847,18 +2045,30 @@
         for (let i = 0; i < allArgs.length; i++) {
           const a = allArgs[i];
           if (!a) continue;
-          if (typeof a === 'string' && (a === 'code' || a === 'markdown')) {
+          if (typeof a === 'string' && (a === 'code' || a === 'code:pascal' || a === 'code:delsafe' || a === 'markdown')) {
             val = a;
           } else if (typeof a === 'object') {
             if (a.cell && a.cell.id) targetCell = a.cell;
             else if (a.id && a.type !== undefined) targetCell = a;
           }
         }
-        if (targetCell) {
+        if (targetCell && val) {
           const rawCell = targetCell.__bv_raw__ || targetCell;
-          if (val && rawCell.type !== val) {
-            this.pushHistory('Change cell type to ' + val);
-            rawCell.type = val;
+          let nextType = val;
+          let nextLang = rawCell.language || 'pascal';
+          if (val === 'code:pascal' || val === 'code') {
+            nextType = 'code';
+            nextLang = 'pascal';
+          } else if (val === 'code:delsafe') {
+            nextType = 'code';
+            nextLang = 'delsafe';
+          }
+          if (rawCell.type !== nextType || (nextType === 'code' && (rawCell.language || 'pascal') !== nextLang)) {
+            this.pushHistory('Change cell type to ' + (nextType === 'markdown' ? 'markdown' : nextLang));
+            rawCell.type = nextType;
+            if (nextType === 'code') {
+              rawCell.language = nextLang;
+            }
             this.cells = this.cells.slice();
             if (typeof this.$forceUpdate === 'function') this.$forceUpdate();
           }
@@ -1972,12 +2182,15 @@
         const currentExecNum = this.executionCounter;
 
         // If WebSocket is connected, delegate to mORMot 2 native kernel backend
+        targetCell._seenWidgets = {};
         if (this._ws && this._ws.readyState === WebSocket.OPEN) {
           const msg = {
             action: 'execute_cell',
             cell_id: targetCell.id,
             execution_count: currentExecNum,
-            source: targetCell.source
+            language: targetCell.language || 'pascal',
+            source: targetCell.source,
+            params: targetCell.widgetValues || {}
           };
           this._ws.send(JSON.stringify(msg));
           return;
@@ -1999,8 +2212,15 @@
 
           const outputs = [];
 
+          // DelSafe Standalone Simulation
+          if (targetCell.language === 'delsafe') {
+            outputs.push({
+              type: 'stdout',
+              text: '[DelSafe Kernel -> Free Pascal Backend (Standalone Simulator)]\nTranspiling DelSafe -> Free Pascal...\nCompiled successfully (0 errors).\nTip: Connect to the mORMot 2 kernel ("bvnb run") for real delsafec execution.'
+            });
+          }
           // Scientific Simulation 1: Statistics / Pascal Math
-          if (src.indexOf('BlaiseMathKernel') >= 0 || src.indexOf('CalculaMedia') >= 0 || src.indexOf('TVector') >= 0) {
+          else if (src.indexOf('BlaiseMathKernel') >= 0 || src.indexOf('CalculaMedia') >= 0 || src.indexOf('TVector') >= 0) {
             outputs.push({
               type: 'stdout',
               text: '[Pascal Kernel Native Engine v1.0]\nCompiling native mathematical module...\n' +
@@ -2148,6 +2368,25 @@
           }
           if (typeof this.$forceUpdate === 'function') this.$forceUpdate();
         }, 150);
+      end;
+    end;
+
+    procedure onCellWidgetChange(payload: JSValue);
+    begin
+      asm
+        if (!payload) return;
+        let targetCell = payload.cell || null;
+        if (targetCell && targetCell.__bv_raw__) targetCell = targetCell.__bv_raw__;
+        if (!targetCell) return;
+        const targetIdx = (typeof payload.index === 'number')
+          ? payload.index
+          : (this.cells || []).findIndex(c => c && c.id === targetCell.id);
+
+        if (this.isRunning) {
+          this._pendingWidgetCell = { cell: targetCell, index: targetIdx };
+          return;
+        }
+        this.executeCell(targetCell, targetIdx);
       end;
     end;
 
@@ -2318,18 +2557,50 @@
     procedure exportPascalCode;
     begin
       asm
-        let code = 'program ' + (this.notebookName || 'BlaiseProject') + ';\n';
-        code += '{$mode objfpc}{$H+}\n';
-        code += 'uses SysUtils, Math, Classes, BlaiseOutput, BlaiseMathKernel, BlaisePyKernel;\n\n';
-        code += '// Exported from BlaiseNotebook\n\n';
-        for (let i = 0; i < (this.cells || []).length; i++) {
-          const c = this.cells[i];
-          if (c && c.type === 'code' && c.source) {
-            code += '// --- Block ' + (i + 1) + ' ---\n';
-            code += c.source + '\n\n';
+        const defaultUnits = ['SysUtils', 'Math', 'Classes', 'BlaiseOutput', 'BlaiseMathKernel', 'BlaisePyKernel', 'BlaiseDataScience', 'BlaisePandas', 'BlaiseSklearn'];
+        const extraUnits = [];
+        const blocks = [];
+        let skippedDelSafe = 0;
+        const cells = this.cells || [];
+
+        for (let i = 0; i < cells.length; i++) {
+          const c = cells[i];
+          if (!c || c.type !== 'code' || !c.source) continue;
+          const lang = String(c.language || 'pascal').toLowerCase();
+          if (lang === 'delsafe') {
+            skippedDelSafe++;
+            blocks.push('// --- Cell #' + (i + 1) + ' [DelSafe skipped — use "Export DelSafe Code (.dels)"] ---\n');
+            continue;
           }
+          let src = c.source.trim();
+          const usesMatch = src.match(/^\s*uses\s+([^;]+);/i);
+          if (usesMatch) {
+            const parts = usesMatch[1].split(',');
+            for (let u = 0; u < parts.length; u++) {
+              const name = parts[u].trim();
+              if (name && defaultUnits.indexOf(name) === -1 && extraUnits.indexOf(name) === -1) {
+                extraUnits.push(name);
+              }
+            }
+            src = src.slice(usesMatch[0].length).trim();
+          }
+          blocks.push('// --- Cell #' + (i + 1) + ' (Object Pascal) ---\n' + src + '\n');
         }
-        code += 'begin\n  Writeln(\'=== Full Notebook Execution Finished ===\');\nend.\n';
+
+        const safeName = (this.notebookName || 'BlaiseProject').replace(/[^a-zA-Z0-9_]/g, '_') || 'BlaiseProject';
+        let code = 'program ' + safeName + ';\n';
+        code += '{$mode objfpc}{$H+}\n';
+        code += '{$modeswitch advancedrecords}\n';
+        code += 'uses ' + defaultUnits.concat(extraUnits).join(', ') + ';\n\n';
+        code += '// Exported from BlaiseNotebook\n';
+        if (skippedDelSafe > 0) {
+          code += '// Note: ' + skippedDelSafe + ' DelSafe cell(s) were skipped. Export them with "Export DelSafe Code (.dels)".\n';
+        }
+        code += '\n' + blocks.join('\n') + '\n';
+        if (blocks.length === 0) {
+          code += 'begin\n  Writeln(\'No Pascal cells found.\');\nend.\n';
+        }
+
         const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -2339,6 +2610,296 @@
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
+      end;
+    end;
+
+    procedure exportDelSafeCode;
+    begin
+      asm
+        const cells = this.cells || [];
+        const dsBlocks = [];
+        for (let i = 0; i < cells.length; i++) {
+          const c = cells[i];
+          if (!c || c.type !== 'code' || !c.source) continue;
+          const lang = String(c.language || 'pascal').toLowerCase();
+          if (lang === 'delsafe') {
+            dsBlocks.push('    // --- Cell #' + (i + 1) + ' (DelSafe) ---\n    ' + c.source.trim().split('\n').join('\n    '));
+          }
+        }
+        if (dsBlocks.length === 0) {
+          alert('No DelSafe code cells found in this notebook.');
+          return;
+        }
+        const safeName = (this.notebookName || 'blaise_delsafe').replace(/[^a-zA-Z0-9_]/g, '_') || 'blaise_delsafe';
+        let code = 'module ' + safeName + ';\n';
+        code += 'import blaise_nb;\n\n';
+        code += '// Exported from BlaiseNotebook\n\n';
+        code += 'program Main;\nbegin\n';
+        code += dsBlocks.join('\n\n') + '\n';
+        code += 'end ' + safeName + '.\n';
+
+        const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = (this.notebookName || 'notebook') + '.dels';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      end;
+    end;
+
+    function buildReportHtml(forPrint: boolean): string;
+    begin
+      asm
+        function escHtml(s) {
+          return String(s === null || s === undefined ? '' : s)
+            .split('&').join('&amp;')
+            .split('<').join('&lt;')
+            .split('>').join('&gt;')
+            .split(String.fromCharCode(34)).join('&quot;');
+        }
+
+        function renderMd(md) {
+          const src = String(md || '').replace(/\r\n/g, '\n');
+          const codeBlocks = [];
+          const tick3 = String.fromCharCode(96, 96, 96);
+          const tick1 = String.fromCharCode(96);
+          let text = src.replace(new RegExp(tick3 + '(\\w*)\\n([\\s\\S]*?)' + tick3, 'g'), function(_, lang, body) {
+            const idx = codeBlocks.length;
+            codeBlocks.push('<pre class="md-code"><code>' + escHtml(body) + '</code></pre>');
+            return '@@CODEBLOCK_' + idx + '@@';
+          });
+          const lines = text.split('\n');
+          const out = [];
+          let inList = false;
+          function inlineFmt(line) {
+            let s = escHtml(line);
+            s = s.replace(new RegExp(tick1 + '([^' + tick1 + ']+)' + tick1, 'g'), '<code>$1</code>');
+            s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+            s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+            s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+            return s;
+          }
+          for (let i = 0; i < lines.length; i++) {
+            const t = lines[i].trim();
+            if (/^@@CODEBLOCK_\d+@@$/.test(t)) {
+              if (inList) { out.push('</ul>'); inList = false; }
+              const ci = parseInt(t.replace(/\D/g, ''), 10);
+              out.push(codeBlocks[ci]);
+              continue;
+            }
+            if (!t) {
+              if (inList) { out.push('</ul>'); inList = false; }
+              continue;
+            }
+            const hMatch = t.match(/^(#{1,4})\s+(.+)$/);
+            if (hMatch) {
+              if (inList) { out.push('</ul>'); inList = false; }
+              const lvl = hMatch[1].length;
+              out.push('<h' + lvl + '>' + inlineFmt(hMatch[2]) + '</h' + lvl + '>');
+            } else if (t.indexOf('> ') === 0) {
+              if (inList) { out.push('</ul>'); inList = false; }
+              out.push('<blockquote>' + inlineFmt(t.slice(2)) + '</blockquote>');
+            } else if (/^[-*]\s+/.test(t)) {
+              if (!inList) { out.push('<ul>'); inList = true; }
+              out.push('<li>' + inlineFmt(t.replace(/^[-*]\s+/, '')) + '</li>');
+            } else {
+              if (inList) { out.push('</ul>'); inList = false; }
+              out.push('<p>' + inlineFmt(t) + '</p>');
+            }
+          }
+          if (inList) out.push('</ul>');
+          return out.join('\n');
+        }
+
+        const cells = this.cells || [];
+        const chartConfigs = [];
+        const sections = [];
+        let chartSeq = 0;
+        let tableSeq = 0;
+
+        for (let i = 0; i < cells.length; i++) {
+          const c = cells[i];
+          if (!c) continue;
+          if (c.type === 'markdown') {
+            sections.push('<section class="nb-md">' + renderMd(c.source) + '</section>');
+            continue;
+          }
+          const lang = String(c.language || 'pascal').toLowerCase() === 'delsafe' ? 'DelSafe' : 'Object Pascal';
+          const outs = c.outputs || [];
+          let outHtml = '';
+          const domCell = document.querySelector('[data-cell-id="' + c.id + '"]');
+          const domCanvases = domCell ? domCell.querySelectorAll('canvas') : [];
+          let cellCanvasIdx = 0;
+
+          for (let oi = 0; oi < outs.length; oi++) {
+            const o = outs[oi];
+            if (!o) continue;
+            if (o.type === 'stdout') {
+              outHtml += '<pre class="nb-stdout">' + escHtml(o.text) + '</pre>';
+            } else if (o.type === 'stderr') {
+              outHtml += '<pre class="nb-stderr">' + escHtml(o.text) + '</pre>';
+            } else if (o.type === 'table') {
+              const tid = 'tbl_' + (tableSeq++);
+              const cols = o.columns || [];
+              const rows = o.rows || [];
+              let th = '';
+              for (let ci = 0; ci < cols.length; ci++) {
+                th += '<th data-col="' + ci + '"' + (forPrint ? '' : (' onclick="sortTbl(\'' + tid + '\',' + ci + ')"')) + '>' + escHtml(cols[ci]) + (forPrint ? '' : ' ⇅') + '</th>';
+              }
+              let tbody = '';
+              for (let ri = 0; ri < rows.length; ri++) {
+                const r = rows[ri];
+                let tds = '';
+                for (let ci = 0; ci < cols.length; ci++) {
+                  const val = Array.isArray(r) ? r[ci] : (r && typeof r === 'object' ? r[cols[ci]] : '');
+                  tds += '<td>' + escHtml(val) + '</td>';
+                }
+                tbody += '<tr>' + tds + '</tr>';
+              }
+              outHtml += '<div class="nb-card"><div class="nb-card-head"><strong>📊 ' + escHtml(o.title || 'Data Table') + '</strong>' +
+                (forPrint ? '' : ('<input class="tbl-search" placeholder="Search..." oninput="filterTbl(\'' + tid + '\',this.value)" />')) + '</div>' +
+                '<div class="tbl-wrap"><table id="' + tid + '"><thead><tr>' + th + '</tr></thead><tbody>' + tbody + '</tbody></table></div></div>';
+            } else if (o.type === 'chart') {
+              const cid = 'chart_' + (chartSeq++);
+              let pngFallback = '';
+              if (domCanvases && domCanvases[cellCanvasIdx]) {
+                try { pngFallback = domCanvases[cellCanvasIdx].toDataURL('image/png'); } catch (e) {}
+              }
+              cellCanvasIdx++;
+              chartConfigs.push({ id: cid, type: o.chartType || 'line', data: o.data || {}, options: o.options || {}, fallback: pngFallback });
+              if (forPrint && pngFallback) {
+                outHtml += '<div class="nb-card"><div class="nb-card-head"><strong>📈 ' + escHtml(o.title || 'Chart') + '</strong>' +
+                  '<span class="badge">' + escHtml(o.chartType || 'chart') + '</span></div>' +
+                  '<div class="chart-box-print"><img src="' + pngFallback + '" style="max-width:100%;height:auto;display:block;margin:0 auto;" alt="' + escHtml(o.title || 'Chart') + '" /></div></div>';
+              } else {
+                outHtml += '<div class="nb-card"><div class="nb-card-head"><strong>📈 ' + escHtml(o.title || 'Chart') + '</strong>' +
+                  '<span class="badge">' + escHtml(o.chartType || 'chart') + '</span></div>' +
+                  '<div class="chart-box"><canvas id="' + cid + '"></canvas>' +
+                  (pngFallback ? '<img id="' + cid + '_img" src="' + pngFallback + '" style="display:none;max-width:100%;height:auto;" alt="' + escHtml(o.title || 'Chart') + '" />' : '') +
+                  '</div></div>';
+              }
+            }
+          }
+
+          const codeDetails = (!forPrint && c.source)
+            ? '<details class="nb-code-details"><summary>Show ' + lang + ' code (Cell #' + (i + 1) + ')</summary><pre class="nb-code"><code>' + escHtml(c.source) + '</code></pre></details>'
+            : '';
+          if (outHtml || codeDetails) {
+            sections.push('<section class="nb-cell">' + codeDetails + outHtml + '</section>');
+          }
+        }
+
+        const title = escHtml(this.notebookName || 'BlaiseNotebook Report');
+        const exportedAt = new Date().toLocaleString();
+        const cfgJson = JSON.stringify(chartConfigs).replace(/<\/script>/gi, '<\\/script>');
+        const sTagOpen = '<' + 'script';
+        const sTagClose = '</' + 'script>';
+
+        const scriptBlock = forPrint ? '' : (
+          sTagOpen + ' src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js">' + sTagClose + '\n'
+        );
+        const bodyScript = forPrint ? '' : (
+          sTagOpen + '>\n' +
+          'function filterTbl(id,q){q=String(q||"").toLowerCase();var rows=document.querySelectorAll("#"+id+" tbody tr");for(var i=0;i<rows.length;i++){rows[i].style.display=rows[i].textContent.toLowerCase().indexOf(q)>=0?"":"none";}}\n' +
+          'function sortTbl(id,col){var tb=document.querySelector("#"+id+" tbody");var rows=Array.prototype.slice.call(tb.querySelectorAll("tr"));var asc=tb.getAttribute("data-asc")!=="1";tb.setAttribute("data-asc",asc?"1":"0");rows.sort(function(a,b){var x=a.children[col].textContent,y=b.children[col].textContent;var nx=Number(x),ny=Number(y);if(x!==""&&y!==""&&!isNaN(nx)&&!isNaN(ny))return asc?nx-ny:ny-nx;return asc?x.localeCompare(y):y.localeCompare(x);});for(var i=0;i<rows.length;i++)tb.appendChild(rows[i]);}\n' +
+          'var __charts=' + cfgJson + ';\n' +
+          '__charts.forEach(function(cfg){var cv=document.getElementById(cfg.id);var im=document.getElementById(cfg.id+"_img");if(typeof Chart!=="undefined"&&cv){try{new Chart(cv.getContext("2d"),{type:cfg.type,data:cfg.data,options:Object.assign({responsive:true,maintainAspectRatio:false},cfg.options||{})});}catch(e){if(im){cv.style.display="none";im.style.display="block";}}}else if(im&&cv){cv.style.display="none";im.style.display="block";}});\n' +
+          sTagClose + '\n'
+        );
+
+        Result = '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="UTF-8" />\n' +
+          '<meta name="viewport" content="width=device-width,initial-scale=1.0" />\n' +
+          '<title>' + title + ' — BlaiseNotebook</title>\n' +
+          '<style>' +
+          '@page{size:A4;margin:14mm;}' +
+          ':root{--bg:#f8fafc;--card:#ffffff;--text:#0f172a;--muted:#64748b;--border:#e2e8f0;--code-bg:#0f172a;--code-fg:#e2e8f0;--accent:#8b5cf6;}' +
+          'body.dark{--bg:#0b1120;--card:#111827;--text:#f1f5f9;--muted:#94a3b8;--border:#1f2937;--code-bg:#020617;--code-fg:#e2e8f0;}' +
+          '*{box-sizing:border-box}body{margin:0;background:' + (forPrint ? '#fff' : 'var(--bg)') + ';color:' + (forPrint ? '#0f172a' : 'var(--text)') + ';font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.55;}' +
+          '.wrap{max-width:1040px;margin:0 auto;padding:' + (forPrint ? '8px 4px' : '28px 20px 60px') + ';}' +
+          '.topbar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;border-bottom:1px solid var(--border);padding-bottom:14px;margin-bottom:20px;}' +
+          '.brand{font-size:20px;font-weight:700}.meta{font-size:12px;color:var(--muted)}' +
+          '.actions button{background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 12px;cursor:pointer;margin-left:6px;font-size:13px;}' +
+          '.actions button:hover{border-color:var(--accent)}' +
+          '.nb-md h1,.nb-md h2,.nb-md h3{margin:16px 0 8px}.nb-md blockquote{border-left:3px solid var(--accent);margin:10px 0;padding:4px 12px;color:var(--muted);}' +
+          '.nb-md code{background:rgba(139,92,246,0.12);padding:1px 5px;border-radius:4px;font-size:0.9em;}' +
+          '.md-code,.nb-code,.nb-stdout,.nb-stderr{background:var(--code-bg);color:var(--code-fg);padding:10px 12px;border-radius:8px;overflow:auto;font-size:12px;margin:8px 0;white-space:pre-wrap;}' +
+          '.nb-stderr{color:#fca5a5;border:1px solid #7f1d1d;}' +
+          '.nb-code-details{margin:10px 0 6px}.nb-code-details summary{cursor:pointer;font-size:12px;color:var(--muted);user-select:none;}' +
+          '.nb-card{background:var(--card);border:1px solid var(--border);border-radius:10px;margin:12px 0;overflow:hidden;page-break-inside:avoid;break-inside:avoid;}' +
+          '.nb-card-head{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border);}' +
+          '.badge{font-size:11px;text-transform:uppercase;background:rgba(139,92,246,0.16);color:var(--accent);padding:2px 8px;border-radius:999px;font-weight:700;}' +
+          '.tbl-search{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 10px;font-size:12px;}' +
+          '.tbl-wrap{overflow:auto;' + (forPrint ? '' : 'max-height:420px;') + '}table{width:100%;border-collapse:collapse;font-size:12.5px;}' +
+          'th,td{padding:7px 10px;border-bottom:1px solid var(--border);text-align:left;}th{' + (forPrint ? '' : 'cursor:pointer;position:sticky;top:0;') + 'background:var(--card);}' +
+          '.chart-box{padding:14px;height:340px;position:relative;}' +
+          '.chart-box-print{padding:10px 14px;}' +
+          '@media print{.actions,.tbl-search,.nb-code-details{display:none!important}body{background:#fff;color:#000}}' +
+          '</style>\n' + scriptBlock + '</head>\n<body>\n<div class="wrap">\n' +
+          '<header class="topbar"><div><div class="brand">📐 ' + title + '</div><div class="meta">Exported from BlaiseNotebook • ' + escHtml(exportedAt) + '</div></div>' +
+          (forPrint ? '' : '<div class="actions"><button onclick="document.body.classList.toggle(\'dark\')">🌓 Theme</button><button onclick="window.print()">🖨️ Print / PDF</button></div>') +
+          '</header>\n' + sections.join('\n') + '\n</div>\n' + bodyScript + '</body>\n</html>';
+      end;
+    end;
+
+    procedure exportStandaloneHtml;
+    var
+      html: string;
+    begin
+      asm
+        html = this.buildReportHtml(false);
+        const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = (this.notebookName || 'notebook') + '.html';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      end;
+    end;
+
+    procedure exportNotebookPdf;
+    var
+      html: string;
+    begin
+      asm
+        html = this.buildReportHtml(true);
+        const iframe = document.createElement('iframe');
+        iframe.style.position = 'fixed';
+        iframe.style.right = '0';
+        iframe.style.bottom = '0';
+        iframe.style.width = '0';
+        iframe.style.height = '0';
+        iframe.style.border = '0';
+        document.body.appendChild(iframe);
+        const doc = iframe.contentWindow && iframe.contentWindow.document;
+        if (!doc) {
+          document.body.removeChild(iframe);
+          const win = window.open('', '_blank');
+          if (win) {
+            win.document.open();
+            win.document.write(html);
+            win.document.close();
+            setTimeout(function() { win.focus(); win.print(); }, 250);
+          }
+          return;
+        }
+        doc.open();
+        doc.write(html);
+        doc.close();
+        setTimeout(function() {
+          try {
+            iframe.contentWindow.focus();
+            iframe.contentWindow.print();
+          } catch (e) {}
+          setTimeout(function() {
+            if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+          }, 1500);
+        }, 250);
       end;
     end;
 
@@ -2516,6 +3077,17 @@
       end;
     end;
 
+    procedure requestKernelStats;
+    begin
+      asm
+        if (this._ws && this._ws.readyState === WebSocket.OPEN) {
+          try {
+            this._ws.send(JSON.stringify({ action: 'kernel_stats' }));
+          } catch (e) {}
+        }
+      end;
+    end;
+
     procedure connectWebSocket;
     begin
       asm
@@ -2530,6 +3102,14 @@
           ws.onopen = function() {
             self.kernelStatus = 'connected';
             console.log('[BlaiseNotebook] Connected to mORMot 2 Kernel via WebSocket (' + wsUrl + ').');
+            try {
+              ws.send(JSON.stringify({ action: 'attach_session', session_id: self.sessionId || 'default' }));
+            } catch (e) {}
+            self.requestKernelStats();
+            if (self._statsTimer) clearInterval(self._statsTimer);
+            self._statsTimer = setInterval(function() {
+              self.requestKernelStats();
+            }, 5000);
             if (typeof self.$forceUpdate === 'function') self.$forceUpdate();
           };
 
@@ -2545,6 +3125,11 @@
           ws.onclose = function() {
             self.kernelStatus = 'disconnected';
             self.isRunning = false;
+            self.telemetryAvailable = false;
+            if (self._statsTimer) {
+              clearInterval(self._statsTimer);
+              self._statsTimer = null;
+            }
             self._runQueue = [];
             for (let i = 0; i < (self.cells || []).length; i++) {
               if (self.cells[i] && self.cells[i].status === 'running') {
@@ -2577,11 +3162,35 @@
         if (!msg) return;
         const self = this;
 
+        if (msg.event === 'session_attached') {
+          if (msg.session_id) self.sessionId = msg.session_id;
+          if (msg.daemon_port) self.daemonPort = msg.daemon_port;
+          if (msg.active_sessions) self.activeSessions = msg.active_sessions;
+          self.requestKernelStats();
+          if (typeof self.$forceUpdate === 'function') self.$forceUpdate();
+          return;
+        }
+
+        if (msg.event === 'kernel_stats') {
+          self.telemetryAvailable = !!msg.daemon_alive;
+          self.telemetryRamMb = (msg.ram_mb !== undefined && msg.ram_mb !== null) ? Number(msg.ram_mb).toFixed(1) : '0.0';
+          self.telemetryVars = msg.user_vars || 0;
+          self.telemetryDfs = msg.dataframes || 0;
+          self.telemetryUptimeS = msg.uptime_s || 0;
+          self.telemetryCompileMs = msg.last_compile_ms || 0;
+          self.telemetryCacheHit = !!msg.last_cache_hit;
+          if (msg.daemon_port) self.daemonPort = msg.daemon_port;
+          if (msg.active_sessions) self.activeSessions = msg.active_sessions;
+          if (typeof self.$forceUpdate === 'function') self.$forceUpdate();
+          return;
+        }
+
         if (msg.event === 'kernel_restarted') {
           self.isRunning = false;
           self.kernelStatus = 'connected';
           self.undoToastMessage = '🔄 Kernel restarted successfully! Session and variables cleared.';
           self.undoToastVisible = true;
+          self.requestKernelStats();
           if (self._toastTimer) clearTimeout(self._toastTimer);
           self._toastTimer = setTimeout(() => {
             self.undoToastVisible = false;
@@ -2623,9 +3232,40 @@
           }
         }
         else if (msg.event === 'display_data') {
-          cell.outputs = cell.outputs || [];
-          cell.outputs.push(msg.payload);
-          if (typeof self.$forceUpdate === 'function') self.$forceUpdate();
+          if (msg.payload && msg.payload.type === 'widget') {
+            const w = msg.payload;
+            if (!cell.widgets) cell.widgets = [];
+            if (!cell.widgetValues) cell.widgetValues = {};
+            if (!cell._seenWidgets) cell._seenWidgets = {};
+            cell._seenWidgets[w.name] = true;
+            if (cell.widgetValues[w.name] === undefined) {
+              cell.widgetValues[w.name] = w.value;
+            }
+            let foundIdx = -1;
+            for (let wi = 0; wi < cell.widgets.length; wi++) {
+              if (cell.widgets[wi] && cell.widgets[wi].name === w.name) {
+                foundIdx = wi;
+                break;
+              }
+            }
+            if (foundIdx >= 0) {
+              cell.widgets[foundIdx].label = w.label;
+              cell.widgets[foundIdx].kind = w.kind;
+              cell.widgets[foundIdx].min = w.min;
+              cell.widgets[foundIdx].max = w.max;
+              cell.widgets[foundIdx].step = w.step;
+              cell.widgets[foundIdx].default = w.default;
+              cell.widgets[foundIdx].options = w.options;
+              cell.widgets[foundIdx].value = w.value;
+            } else {
+              cell.widgets.push(w);
+            }
+            if (typeof self.$forceUpdate === 'function') self.$forceUpdate();
+          } else {
+            cell.outputs = cell.outputs || [];
+            cell.outputs.push(msg.payload);
+            if (typeof self.$forceUpdate === 'function') self.$forceUpdate();
+          }
         }
         else if (msg.event === 'kernel_restarted') {
           self.isRunning = false;
@@ -2637,12 +3277,22 @@
           cell.execution_count = msg.execution_count || cell.execution_count;
           cell.execution_time_ms = msg.execution_time_ms || 0;
 
+          if (cell.status === 'success' && cell._seenWidgets && cell.widgets) {
+            cell.widgets = cell.widgets.filter(function(w) { return w && cell._seenWidgets[w.name]; });
+          }
+
           if (self._runQueue && self._runQueue.length > 0) {
             self.runNextQueuedCell();
+          } else if (self._pendingWidgetCell) {
+            const pend = self._pendingWidgetCell;
+            self._pendingWidgetCell = null;
+            self.isRunning = false;
+            self.executeCell(pend.cell, pend.index);
           } else {
             self.isRunning = false;
             self.kernelStatus = 'connected';
           }
+          self.requestKernelStats();
           if (typeof self.$forceUpdate === 'function') self.$forceUpdate();
         }
       end;
@@ -2651,18 +3301,33 @@
   created:
     begin
       asm
-        window.bvCreateCell = function(cellType, cellSource) {
-          return {
+        window.bvCreateCell = function(cellType, cellSource, cellLang) {
+          const t = cellType || 'code';
+          const c = {
             id: 'cell_' + Math.random().toString(36).substring(2, 9),
-            type: cellType || 'code',
+            type: t,
             source: cellSource || '',
             execution_count: 0,
             status: 'idle',
             execution_time_ms: 0,
             outputs: []
           };
+          if (t === 'code') {
+            c.language = cellLang || 'pascal';
+          }
+          return c;
         };
         this.createCell = window.bvCreateCell;
+        try {
+          let sid = sessionStorage.getItem('bvnb_session_id');
+          if (!sid) {
+            sid = 'sess_' + Math.random().toString(36).substring(2, 8);
+            sessionStorage.setItem('bvnb_session_id', sid);
+          }
+          this.sessionId = sid;
+        } catch (e) {
+          this.sessionId = 'default';
+        }
       end;
       this.loadSampleDemo();
     end;
@@ -2683,6 +3348,9 @@
         window.addEventListener('blaise:save-project', function() { self.exportNotebookJson(); });
         window.addEventListener('blaise:save-as', function() { self.saveProjectAs(); });
         window.addEventListener('blaise:export-pascal', function() { self.exportPascalCode(); });
+        window.addEventListener('blaise:export-delsafe', function() { self.exportDelSafeCode(); });
+        window.addEventListener('blaise:export-html', function() { self.exportStandaloneHtml(); });
+        window.addEventListener('blaise:export-pdf', function() { self.exportNotebookPdf(); });
         window.addEventListener('blaise:close-project', function() { self.closeProject(); });
         window.addEventListener('blaise:run-all', function() { self.runAllCells(); });
         window.addEventListener('blaise:interrupt-all', function() { self.interruptKernel(); });
@@ -2877,6 +3545,41 @@
     font-size: 11px;
     font-weight: 700;
     font-family: monospace;
+  }
+
+  /* KERNEL TELEMETRY PILL */
+  .header-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .kernel-telemetry-pill {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 20px;
+    font-size: 11.5px;
+    font-weight: 600;
+    font-family: monospace;
+    background: #f1f5f9;
+    color: #334155;
+    border: 1px solid #cbd5e1;
+    cursor: default;
+  }
+
+  .kernel-telemetry-pill .tel-sep {
+    opacity: 0.45;
+  }
+
+  html[data-bs-theme="dark"] .kernel-telemetry-pill,
+  html.theme-dark .kernel-telemetry-pill,
+  body.theme-dark .kernel-telemetry-pill {
+    background: #1e293b;
+    color: #cbd5e1;
+    border-color: #334155;
   }
 
   /* KERNEL STATUS */

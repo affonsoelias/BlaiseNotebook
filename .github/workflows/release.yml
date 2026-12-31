@@ -1,0 +1,267 @@
+name: Release BlaiseNotebook
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  schedule:
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Release channel (stable or nightly)'
+        required: false
+        default: 'stable'
+        type: choice
+        options:
+          - stable
+          - nightly
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: Check Release Needed
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.gate.outputs.should_build }}
+    steps:
+      - name: Checkout main for schedule comparison
+        if: github.event_name == 'schedule'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Compare main HEAD against nightly tag
+        id: gate
+        run: |
+          if [[ "${{ github.event_name }}" != "schedule" ]]; then
+            echo "should_build=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          NIGHTLY_SHA="$(git ls-remote origin refs/tags/nightly 'refs/tags/nightly^{}' | awk '/\^\{\}$/ { sha=$1 } END { print sha }')"
+          if [[ -z "$NIGHTLY_SHA" ]]; then
+            NIGHTLY_SHA="$(git ls-remote origin refs/tags/nightly | awk '{print $1}' | head -n 1 || true)"
+          fi
+          echo "main HEAD: ${{ github.sha }}"
+          echo "nightly  : ${NIGHTLY_SHA:-<none>}"
+          if [[ -n "$NIGHTLY_SHA" && "$NIGHTLY_SHA" == "${{ github.sha }}" ]]; then
+            echo "No new commits on main since last nightly build; skipping."
+            echo "should_build=false" >> $GITHUB_OUTPUT
+          else
+            echo "New commits detected on main (or first nightly); proceeding with build."
+            echo "should_build=true" >> $GITHUB_OUTPUT
+          fi
+
+  build:
+    name: Build & Package (${{ matrix.os }})
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Free Pascal on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fpc
+
+      - name: Install Free Pascal on macOS
+        if: runner.os == 'macOS'
+        run: brew install fpc
+
+      - name: Install Free Pascal on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command fpc -ErrorAction SilentlyContinue)) {
+            $installed = $false
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              Write-Host "Installing Lazarus/FPC via Chocolatey (attempt $attempt/3)..."
+              choco install lazarus -y --no-progress
+              if ($LASTEXITCODE -eq 0) {
+                $installed = $true
+                break
+              }
+              if ($attempt -lt 3) {
+                Write-Warning "Chocolatey install failed (exit $LASTEXITCODE). Retrying in 10s..."
+                Start-Sleep -Seconds 10
+              }
+            }
+            if (-not $installed) {
+              Write-Error "Failed to install Lazarus/FPC after 3 attempts."
+              exit 1
+            }
+            $fpcDir = Get-ChildItem "C:\lazarus\fpc" -Recurse -Filter "fpc.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty DirectoryName
+            if ($fpcDir) { "$fpcDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
+          }
+
+      - name: Install BlaiseVue CLI & fetch mORMot 2 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://raw.githubusercontent.com/affonsoelias/BlaiseVue/main/scripts/install.ps1 | iex
+          $bvBin = Join-Path $env:USERPROFILE ".blaisevue\bin"
+          if (Test-Path $bvBin) { "$bvBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
+          git clone --depth 1 https://github.com/synopse/mORMot2.git "$env:RUNNER_TEMP\mormot2"
+          "MORMOT2_PATH=$env:RUNNER_TEMP\mormot2" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install BlaiseVue CLI & fetch mORMot 2 (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/affonsoelias/BlaiseVue/main/scripts/install.sh | bash
+          echo "$HOME/.blaisevue/bin" >> "$GITHUB_PATH"
+          git clone --depth 1 https://github.com/synopse/mORMot2.git "$RUNNER_TEMP/mormot2"
+          echo "MORMOT2_PATH=$RUNNER_TEMP/mormot2" >> "$GITHUB_ENV"
+
+      - name: Build and package on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $baseVer = (Get-Content VERSION -Raw).Trim()
+          $tag = "${{ github.ref_name }}"
+          if ($tag.StartsWith("v")) {
+            $ver = $tag.Substring(1)
+          } elseif ("${{ github.event_name }}" -eq "schedule" -or "${{ inputs.channel }}" -eq "nightly") {
+            $dateStamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd")
+            $ver = "$baseVer-nightly.$dateStamp"
+          } else {
+            $ver = $baseVer
+          }
+          powershell -ExecutionPolicy Bypass -File .\build.ps1 -Version $ver
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\bin\bvnb.exe --version
+          .\bin\bvnb.exe build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -ExecutionPolicy Bypass -File scripts/package_release.ps1 -Version $ver -OutDir dist -SkipBuild
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build and package on Linux / macOS
+        if: runner.os != 'Windows'
+        run: |
+          chmod +x build.sh scripts/package_release.sh scripts/install.sh
+          BASE_VER="$(tr -d ' \t\r\n' < VERSION)"
+          TAG="${{ github.ref_name }}"
+          if [[ "$TAG" == v* ]]; then
+            VER="${TAG#v}"
+          elif [[ "${{ github.event_name }}" == "schedule" || "${{ inputs.channel }}" == "nightly" ]]; then
+            VER="${BASE_VER}-nightly.$(date -u +%Y%m%d)"
+          else
+            VER="$BASE_VER"
+          fi
+          export BVNB_BUILD_VERSION="$VER"
+          ./build.sh
+          ./bin/bvnb --version
+          ./bin/bvnb build
+          ./scripts/package_release.sh --version="$VER" --out-dir=dist --skip-build
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.os }}
+          path: dist/*
+
+  publish:
+    needs: [check, build]
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Consolidate release files & SHA256SUMS.txt
+        run: |
+          mkdir -p release-files
+          find artifacts -type f \( -name '*.zip' -o -name '*.tar.gz' -o -name '*.sha256' \) -exec cp {} release-files/ \;
+          cat artifacts/**/SHA256SUMS.txt > release-files/SHA256SUMS.txt
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          BASE_VER="$(tr -d ' \t\r\n' < VERSION)"
+          if [[ "${{ github.event_name }}" == "schedule" || "${{ inputs.channel }}" == "nightly" ]]; then
+            echo "tag=nightly" >> $GITHUB_OUTPUT
+            echo "name=BlaiseNotebook Nightly (main)" >> $GITHUB_OUTPUT
+            echo "prerelease=true" >> $GITHUB_OUTPUT
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            echo "tag=${{ github.ref_name }}" >> $GITHUB_OUTPUT
+            echo "name=BlaiseNotebook ${{ github.ref_name }}" >> $GITHUB_OUTPUT
+            echo "prerelease=false" >> $GITHUB_OUTPUT
+          else
+            echo "tag=v${BASE_VER}" >> $GITHUB_OUTPUT
+            echo "name=BlaiseNotebook v${BASE_VER}" >> $GITHUB_OUTPUT
+            echo "prerelease=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Move nightly Git tag to current HEAD
+        if: steps.meta.outputs.tag == 'nightly'
+        run: |
+          git tag -f nightly "${{ github.sha }}"
+          git push -f origin refs/tags/nightly
+
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          if [[ "$TAG" != v* || ! -f CHANGELOG.md ]]; then
+            echo "has_notes=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          VER="${TAG#v}"
+          awk -v ver="$VER" '
+            BEGIN { in_sec = 0; p1 = "## [" ver "]"; p2 = "## [v" ver "]" }
+            { sub(/\r$/, "") }
+            substr($0, 1, 4) == "## [" {
+              if (in_sec) exit
+              if (index($0, p1) == 1 || index($0, p2) == 1) { in_sec = 1; next }
+            }
+            in_sec && substr($0, 1, 1) == "[" && index($0, "]: ") > 1 { exit }
+            in_sec { print }
+          ' CHANGELOG.md > release-notes.raw.md
+          awk 'NF { p = 1 } p { buf = buf $0 "\n" } END { sub(/[ \t\r\n]+$/, "", buf); if (length(buf) > 0) print buf }' release-notes.raw.md > release-notes.md
+          if [[ -s release-notes.md ]]; then
+            {
+              echo ""
+              echo "---"
+              echo "Full history: [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md)"
+            } >> release-notes.md
+            echo "has_notes=true" >> $GITHUB_OUTPUT
+          else
+            echo "has_notes=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Publish GitHub Release (from CHANGELOG.md)
+        if: steps.notes.outputs.has_notes == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.name }}
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          body_path: release-notes.md
+          generate_release_notes: false
+          files: release-files/*
+
+      - name: Publish GitHub Release (auto-generated fallback)
+        if: steps.notes.outputs.has_notes != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.name }}
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          generate_release_notes: true
+          files: release-files/*

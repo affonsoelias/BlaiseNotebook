@@ -1,0 +1,311 @@
+<template>
+  <bv-drawer ref="projectDrawer" title="📐 BlaiseNotebook">
+    <div class="drawer-nav">
+      <!-- SECTION: PROJECT & FILES -->
+      <div class="drawer-section-title">📁 PROJECT & FILES</div>
+      <button class="drawer-item-btn" type="button" @click="runCommand('new-project')">
+        <span class="d-icon">🆕</span>
+        <span class="d-text">New Notebook</span>
+        <span class="d-shortcut">Alt+N</span>
+      </button>
+      <button class="drawer-item-btn" type="button" @click="runCommand('open-project')">
+        <span class="d-icon">📂</span>
+        <span class="d-text">Open Notebook (.bynb)...</span>
+        <span class="d-shortcut">Ctrl+O</span>
+      </button>
+      <button class="drawer-item-btn" type="button" @click="runCommand('save-project')">
+        <span class="d-icon">💾</span>
+        <span class="d-text">Save Notebook (.bynb)</span>
+        <span class="d-shortcut">Ctrl+S</span>
+      </button>
+      <button class="drawer-item-btn" type="button" @click="runCommand('save-as')">
+        <span class="d-icon">📑</span>
+        <span class="d-text">Save As...</span>
+      </button>
+      <button class="drawer-item-btn" type="button" @click="runCommand('export-pascal')">
+        <span class="d-icon">📤</span>
+        <span class="d-text">Export Pascal Code (.pas)</span>
+      </button>
+      <button class="drawer-item-btn" type="button" @click="runCommand('export-delsafe')">
+        <span class="d-icon">🛡️</span>
+        <span class="d-text">Export DelSafe Code (.dels)</span>
+      </button>
+      <button class="drawer-item-btn" type="button" @click="runCommand('export-html')">
+        <span class="d-icon">🌐</span>
+        <span class="d-text">Export Standalone HTML (.html)</span>
+      </button>
+      <button class="drawer-item-btn" type="button" @click="runCommand('export-pdf')">
+        <span class="d-icon">📄</span>
+        <span class="d-text">Export PDF Report (.pdf)</span>
+      </button>
+      <button class="drawer-item-btn drawer-item-danger" type="button" @click="runCommand('close-project')">
+        <span class="d-icon">🚪</span>
+        <span class="d-text">Close / Exit Project</span>
+      </button>
+
+      <div class="drawer-divider"></div>
+
+      <!-- SECTION: KERNEL & EXECUTION -->
+      <div class="drawer-section-title">⚡ KERNEL & EXECUTION</div>
+      <button class="drawer-item-btn drawer-item-primary" type="button" @click="runCommand('run-all')">
+        <span class="d-icon">▶▶</span>
+        <span class="d-text">Run All Cells</span>
+      </button>
+      <button class="drawer-item-btn drawer-item-warning" type="button" @click="runCommand('interrupt-all')">
+        <span class="d-icon">⏹</span>
+        <span class="d-text">Interrupt Execution</span>
+        <span class="d-shortcut">Esc</span>
+      </button>
+      <button class="drawer-item-btn" type="button" @click="runCommand('restart-kernel')">
+        <span class="d-icon">🔄</span>
+        <span class="d-text">Restart Kernel</span>
+      </button>
+      <button class="drawer-item-btn" type="button" @click="runCommand('clear-outputs')">
+        <span class="d-icon">🧹</span>
+        <span class="d-text">Clear All Outputs</span>
+      </button>
+
+      <div class="drawer-divider"></div>
+
+      <!-- SECTION: SHORTCUTS & INFO -->
+      <div class="drawer-section-title">ℹ️ SHORTCUTS & ENVIRONMENT</div>
+      <div class="drawer-info-box">
+        <div class="info-line"><span>Run cell:</span> <code>Shift + Enter</code></div>
+        <div class="info-line"><span>Run in-place:</span> <code>Ctrl + Enter</code></div>
+        <div class="info-line"><span>Add code cell:</span> <code>Alt + C</code></div>
+        <div class="info-line"><span>Environment:</span> <strong>FPC 3.2.2 + mORMot 2</strong></div>
+        <div class="info-line"><span>AI / Python:</span> <strong>Python</strong></div>
+      </div>
+    </div>
+  </bv-drawer>
+</template>
+
+<script uses="BlaiseNotebook">
+  {
+    NotebookDrawer.bv - Responsive Project & Kernel Sidebar Menu
+    Pure Object Pascal (Zero asm)
+  }
+
+  methods:
+    procedure toggle;
+    begin
+      TriggerRef(this, 'projectDrawer', 'toggle');
+    end;
+
+    procedure close;
+    begin
+      TriggerRef(this, 'projectDrawer', 'close');
+    end;
+
+    procedure runCommand(const ACmd: string);
+    begin
+      TBVNotebookBridge.DispatchCommand(ACmd);
+      TriggerRef(this, 'projectDrawer', 'close');
+    end;
+</script>
+
+<style>
+  .drawer-nav { display: flex; flex-direction: column; gap: 4px; padding: 10px 4px 20px 4px; }
+  .drawer-section-title { font-size: 11px; font-weight: 700; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.5px; padding: 10px 12px 4px 12px; }
+  .drawer-item-btn {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 9px 12px;
+    font-size: 14px;
+    color: #334155;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .drawer-item-btn:hover {
+    background: #f1f5f9;
+    color: #0f172a;
+  }
+  .drawer-item-primary {
+    color: #059669;
+    font-weight: 600;
+  }
+  .drawer-item-primary:hover {
+    background: rgba(16, 185, 129, 0.12);
+    color: #047857;
+  }
+  .drawer-item-warning {
+    color: #d97706;
+  }
+  .drawer-item-warning:hover {
+    background: #fef3c7;
+    color: #b45309;
+  }
+  .drawer-item-danger {
+    color: #e11d48;
+  }
+  .drawer-item-danger:hover {
+    background: #ffe4e6;
+    color: #be123c;
+  }
+  .d-icon { font-size: 16px; flex-shrink: 0; }
+  .d-text { flex: 1; }
+  .d-shortcut {
+    font-size: 10.5px;
+    background: rgba(0,0,0,0.05);
+    color: #64748b;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-family: monospace;
+  }
+  .drawer-divider {
+    height: 1px;
+    background: #e2e8f0;
+    margin: 8px 4px;
+  }
+  .drawer-info-box {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    padding: 10px 12px;
+    margin: 6px 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 11.5px;
+    color: #64748b;
+  }
+  .drawer-info-box .info-line {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .drawer-info-box code {
+    background: #e2e8f0;
+    padding: 1px 5px;
+    border-radius: 3px;
+    font-size: 10.5px;
+    color: #0f172a;
+  }
+  .drawer-info-box strong {
+    color: #059669;
+  }
+
+  /* Dark Mode Drawer Contrast */
+  html[data-bs-theme="dark"] .bui-drawer,
+  html.theme-dark .bui-drawer,
+  body.theme-dark .bui-drawer {
+    background: #111827 !important;
+    color: #f1f5f9 !important;
+    border-right: 1px solid #1f2937;
+    box-shadow: 0 10px 35px rgba(0, 0, 0, 0.65);
+  }
+  html[data-bs-theme="dark"] .bui-drawer-header,
+  html.theme-dark .bui-drawer-header,
+  body.theme-dark .bui-drawer-header {
+    background: #0f172a !important;
+    border-bottom-color: #1f2937 !important;
+    color: #f8fafc !important;
+  }
+  html[data-bs-theme="dark"] .bui-drawer-title,
+  html.theme-dark .bui-drawer-title,
+  body.theme-dark .bui-drawer-title {
+    color: #f8fafc !important;
+  }
+  html[data-bs-theme="dark"] .bui-drawer-close,
+  html.theme-dark .bui-drawer-close,
+  body.theme-dark .bui-drawer-close {
+    color: #94a3b8 !important;
+  }
+  html[data-bs-theme="dark"] .bui-drawer-close:hover,
+  html.theme-dark .bui-drawer-close:hover,
+  body.theme-dark .bui-drawer-close:hover {
+    color: #ffffff !important;
+    background: #1e293b;
+    border-radius: 4px;
+  }
+  html[data-bs-theme="dark"] .bui-drawer-body,
+  html.theme-dark .bui-drawer-body,
+  body.theme-dark .bui-drawer-body {
+    background: #111827 !important;
+  }
+  html[data-bs-theme="dark"] .drawer-section-title,
+  html.theme-dark .drawer-section-title,
+  body.theme-dark .drawer-section-title {
+    color: #94a3b8 !important;
+  }
+  html[data-bs-theme="dark"] .drawer-item-btn,
+  html.theme-dark .drawer-item-btn,
+  body.theme-dark .drawer-item-btn {
+    color: #e2e8f0 !important;
+  }
+  html[data-bs-theme="dark"] .drawer-item-btn:hover,
+  html.theme-dark .drawer-item-btn:hover,
+  body.theme-dark .drawer-item-btn:hover {
+    background: #1e293b !important;
+    color: #ffffff !important;
+  }
+  html[data-bs-theme="dark"] .drawer-item-primary,
+  html.theme-dark .drawer-item-primary,
+  body.theme-dark .drawer-item-primary {
+    color: #34d399 !important;
+  }
+  html[data-bs-theme="dark"] .drawer-item-primary:hover,
+  html.theme-dark .drawer-item-primary:hover,
+  body.theme-dark .drawer-item-primary:hover {
+    background: rgba(16, 185, 129, 0.16) !important;
+    color: #6ee7b7 !important;
+  }
+  html[data-bs-theme="dark"] .drawer-item-warning,
+  html.theme-dark .drawer-item-warning,
+  body.theme-dark .drawer-item-warning {
+    color: #fbbf24 !important;
+  }
+  html[data-bs-theme="dark"] .drawer-item-warning:hover,
+  html.theme-dark .drawer-item-warning:hover,
+  body.theme-dark .drawer-item-warning:hover {
+    background: rgba(245, 158, 11, 0.16) !important;
+    color: #fde68a !important;
+  }
+  html[data-bs-theme="dark"] .drawer-item-danger,
+  html.theme-dark .drawer-item-danger,
+  body.theme-dark .drawer-item-danger {
+    color: #fb7185 !important;
+  }
+  html[data-bs-theme="dark"] .drawer-item-danger:hover,
+  html.theme-dark .drawer-item-danger:hover,
+  body.theme-dark .drawer-item-danger:hover {
+    background: rgba(244, 63, 94, 0.16) !important;
+    color: #fda4af !important;
+  }
+  html[data-bs-theme="dark"] .d-shortcut,
+  html.theme-dark .d-shortcut,
+  body.theme-dark .d-shortcut {
+    background: #1e293b !important;
+    color: #cbd5e1 !important;
+    border: 1px solid #334155;
+  }
+  html[data-bs-theme="dark"] .drawer-divider,
+  html.theme-dark .drawer-divider,
+  body.theme-dark .drawer-divider {
+    background: #1f2937 !important;
+  }
+  html[data-bs-theme="dark"] .drawer-info-box,
+  html.theme-dark .drawer-info-box,
+  body.theme-dark .drawer-info-box {
+    background: #0f172a !important;
+    border-color: #1f2937 !important;
+    color: #cbd5e1 !important;
+  }
+  html[data-bs-theme="dark"] .drawer-info-box code,
+  html.theme-dark .drawer-info-box code,
+  body.theme-dark .drawer-info-box code {
+    background: #1e293b !important;
+    color: #f1f5f9 !important;
+  }
+  html[data-bs-theme="dark"] .drawer-info-box strong,
+  html.theme-dark .drawer-info-box strong,
+  body.theme-dark .drawer-info-box strong {
+    color: #34d399 !important;
+  }
+</style>

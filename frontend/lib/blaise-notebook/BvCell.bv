@@ -44,8 +44,9 @@
       <!-- HEADER / ACTION BAR FOR THIS CELL -->
       <div class="cell-header-bar">
         <div class="cell-type-selector">
-          <select class="type-dropdown" b-ref="typeSelect" @change="onTypeSelectChange" title="Cell type: Pascal / Markdown">
-            <option value="code" :selected="cell && cell.type === 'code'">⚡ Pascal Code</option>
+          <select class="type-dropdown" b-ref="typeSelect" @change="onTypeSelectChange" title="Cell type: Pascal / DelSafe / Markdown">
+            <option value="code:pascal" :selected="cell && cell.type === 'code' && cellLanguage === 'pascal'">⚡ Pascal Code</option>
+            <option value="code:delsafe" :selected="cell && cell.type === 'code' && cellLanguage === 'delsafe'">🛡️ DelSafe Code</option>
             <option value="markdown" :selected="cell && cell.type === 'markdown'">📝 Markdown</option>
           </select>
           <span class="cell-index-badge">#{{ index + 1 }}</span>
@@ -94,10 +95,11 @@
 
       <!-- CODE OR MARKDOWN EDITOR -->
       <div class="cell-editor-area">
-        <!-- CODE CELL: PASCAL REACTIVE EDITOR -->
+        <!-- CODE CELL: PASCAL / DELSAFE REACTIVE EDITOR -->
         <bv-code-editor
           b-if="isCode"
           :value="cell ? cell.source : ''"
+          :language="cellLanguage"
           @input="onSourceChange"
           @run="runThisCell"
         ></bv-code-editor>
@@ -108,6 +110,77 @@
           :value="cell ? cell.source : ''"
           @input="onSourceChange"
         ></bv-markdown>
+      </div>
+
+      <!-- INLINE INTERACTIVE WIDGET CONTROLS (VISIBLE IN EDIT & DASHBOARD VIEW) -->
+      <div b-if="isCode && cell && cell.widgets && cell.widgets.length > 0" class="cell-widgets-bar">
+        <div class="widgets-bar-head">
+          <span class="widgets-bar-title">🎛️ Interactive Controls</span>
+          <div class="widgets-bar-actions">
+            <label class="widgets-autorun-toggle" title="Automatically re-run cell (0ms cache hit) when a widget changes">
+              <input
+                type="checkbox"
+                :checked="!cell || cell.widgetAutoRun !== false"
+                @change="toggleWidgetAutoRun($event)"
+              />
+              <span>⚡ Auto-run</span>
+            </label>
+            <button type="button" class="widgets-reset-btn" title="Reset all controls to default values" @click="resetWidgets">↺ Reset</button>
+          </div>
+        </div>
+        <div class="widgets-grid">
+          <div b-for="w in cell.widgets" :key="w.name" class="widget-item" :class="'widget-kind-' + w.kind">
+            <!-- SLIDER -->
+            <div b-if="w.kind === 'slider'" class="widget-slider-box">
+              <div class="widget-label-row">
+                <span class="widget-label">{{ w.label }}</span>
+                <span class="widget-val-pill">{{ w.value }}</span>
+              </div>
+              <input
+                type="range"
+                class="w-range"
+                :min="w.min"
+                :max="w.max"
+                :step="w.step"
+                :value="w.value"
+                @input="onWidgetInput(w, $event)"
+              />
+              <div class="widget-range-ticks">
+                <span>{{ w.min }}</span>
+                <span>{{ w.max }}</span>
+              </div>
+            </div>
+
+            <!-- CHECKBOX -->
+            <label b-if="w.kind === 'checkbox'" class="w-check-label">
+              <input
+                type="checkbox"
+                :checked="w.value === true || w.value === 'true'"
+                @change="onWidgetCheck(w, $event)"
+              />
+              <span>{{ w.label }}</span>
+            </label>
+
+            <!-- SELECT -->
+            <div b-if="w.kind === 'select'" class="widget-select-box">
+              <span class="widget-label">{{ w.label }}</span>
+              <select class="w-select" @change="onWidgetInput(w, $event)">
+                <option b-for="opt in w.options" :value="opt" :selected="String(w.value) === String(opt)">{{ opt }}</option>
+              </select>
+            </div>
+
+            <!-- TEXT -->
+            <div b-if="w.kind === 'text'" class="widget-text-box">
+              <span class="widget-label">{{ w.label }}</span>
+              <input
+                type="text"
+                class="w-text-input"
+                :value="w.value"
+                @input="onWidgetInput(w, $event)"
+              />
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- EXECUTION OUTPUT AREA (TERMINAL, TABULAR DATA, CHART.JS) -->
@@ -150,6 +223,16 @@
       end;
     end;
 
+    function cellLanguage: string;
+    begin
+      asm
+        if (this.cell && this.cell.type === 'code' && this.cell.language === 'delsafe') {
+          return 'delsafe';
+        }
+        return 'pascal';
+      end;
+    end;
+
     function cellClasses: JSValue;
     begin
       asm
@@ -160,6 +243,7 @@
           'cell-no-outputs': !hasOut,
           'cell-is-code': c.type === 'code',
           'cell-is-md': c.type === 'markdown',
+          'cell-lang-delsafe': c.type === 'code' && c.language === 'delsafe',
           'cell-status-running': c.status === 'running',
           'cell-status-error': c.status === 'error',
           'cell-status-success': c.status === 'success',
@@ -208,6 +292,85 @@
       asm
         const val = e && e.target ? e.target.value : 'code';
         if (this.$emit) this.$emit('change-type', this.cell, val);
+      end;
+    end;
+
+    procedure onWidgetInput(w: JSValue; e: JSValue);
+    begin
+      asm
+        if (!w || !this.cell) return;
+        const rawCell = this.cell.__bv_raw__ || this.cell;
+        const evt = e || window.event;
+        const rawVal = (evt && evt.target) ? evt.target.value : '';
+        let parsedVal = rawVal;
+        if (w.kind === 'slider') {
+          const nv = Number(rawVal);
+          parsedVal = isFinite(nv) ? nv : w.default;
+        }
+        w.value = parsedVal;
+        if (!rawCell.widgetValues) rawCell.widgetValues = {};
+        rawCell.widgetValues[w.name] = parsedVal;
+
+        if (rawCell.widgetAutoRun === false) {
+          if (typeof this.$forceUpdate === 'function') this.$forceUpdate();
+          return;
+        }
+
+        const self = this;
+        const delay = (w.kind === 'select') ? 0 : 160;
+        if (this._widgetDebounce) clearTimeout(this._widgetDebounce);
+        if (delay === 0) {
+          if (this.$emit) this.$emit('widget-change', { cell: this.cell, index: this.index });
+        } else {
+          this._widgetDebounce = setTimeout(function() {
+            if (self.$emit) self.$emit('widget-change', { cell: self.cell, index: self.index });
+          }, delay);
+        }
+        if (typeof this.$forceUpdate === 'function') this.$forceUpdate();
+      end;
+    end;
+
+    procedure onWidgetCheck(w: JSValue; e: JSValue);
+    begin
+      asm
+        if (!w || !this.cell) return;
+        const rawCell = this.cell.__bv_raw__ || this.cell;
+        const evt = e || window.event;
+        const checked = !!(evt && evt.target && evt.target.checked);
+        w.value = checked;
+        if (!rawCell.widgetValues) rawCell.widgetValues = {};
+        rawCell.widgetValues[w.name] = checked;
+
+        if (rawCell.widgetAutoRun !== false && this.$emit) {
+          this.$emit('widget-change', { cell: this.cell, index: this.index });
+        }
+        if (typeof this.$forceUpdate === 'function') this.$forceUpdate();
+      end;
+    end;
+
+    procedure toggleWidgetAutoRun(e: JSValue);
+    begin
+      asm
+        if (!this.cell) return;
+        const rawCell = this.cell.__bv_raw__ || this.cell;
+        const evt = e || window.event;
+        rawCell.widgetAutoRun = !!(evt && evt.target && evt.target.checked);
+      end;
+    end;
+
+    procedure resetWidgets;
+    begin
+      asm
+        if (!this.cell) return;
+        const rawCell = this.cell.__bv_raw__ || this.cell;
+        const ws = rawCell.widgets || [];
+        rawCell.widgetValues = {};
+        for (let i = 0; i < ws.length; i++) {
+          ws[i].value = ws[i].default;
+          rawCell.widgetValues[ws[i].name] = ws[i].default;
+        }
+        if (this.$emit) this.$emit('widget-change', { cell: this.cell, index: this.index });
+        if (typeof this.$forceUpdate === 'function') this.$forceUpdate();
       end;
     end;
 
@@ -302,8 +465,14 @@
     begin
       asm
         const el = this.$refs ? this.$refs.typeSelect : null;
-        if (el && this.cell && this.cell.type) {
-          el.value = this.cell.type;
+        if (el && this.cell) {
+          if (this.cell.type === 'markdown') {
+            el.value = 'markdown';
+          } else if (this.cell.language === 'delsafe') {
+            el.value = 'code:delsafe';
+          } else {
+            el.value = 'code:pascal';
+          }
         }
       end;
     end;
@@ -712,6 +881,184 @@
   html.theme-dark .btn-tool-add:hover {
     background: #334155;
     color: #34d399;
+  }
+
+  /* INLINE INTERACTIVE WIDGET CONTROLS (M7.1) */
+  .cell-widgets-bar {
+    margin: 8px 0 4px 0;
+    padding: 10px 14px 12px 14px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-left: 3px solid #8b5cf6;
+    border-radius: 8px;
+  }
+  .widgets-bar-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+  }
+  .widgets-bar-title {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #475569;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+  }
+  .widgets-bar-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .widgets-autorun-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: #475569;
+    cursor: pointer;
+    user-select: none;
+  }
+  .widgets-reset-btn {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    color: #475569;
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  .widgets-reset-btn:hover {
+    border-color: #8b5cf6;
+    color: #7c3aed;
+  }
+  .widgets-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 10px 16px;
+    align-items: center;
+  }
+  .widget-slider-box,
+  .widget-select-box,
+  .widget-text-box {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .widget-label-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+  }
+  .widget-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #334155;
+  }
+  .widget-val-pill {
+    font-size: 11px;
+    font-weight: 700;
+    font-family: monospace;
+    background: rgba(139, 92, 246, 0.14);
+    color: #6d28d9;
+    padding: 1px 7px;
+    border-radius: 999px;
+  }
+  .w-range {
+    width: 100%;
+    accent-color: #8b5cf6;
+    cursor: pointer;
+  }
+  .widget-range-ticks {
+    display: flex;
+    justify-content: space-between;
+    font-size: 10px;
+    color: #94a3b8;
+    font-family: monospace;
+  }
+  .w-check-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #334155;
+    cursor: pointer;
+    padding-top: 6px;
+  }
+  .w-check-label input {
+    accent-color: #8b5cf6;
+    width: 15px;
+    height: 15px;
+    cursor: pointer;
+  }
+  .w-select,
+  .w-text-input {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    color: #0f172a;
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: 12px;
+    outline: none;
+  }
+  .w-select:focus,
+  .w-text-input:focus {
+    border-color: #8b5cf6;
+  }
+  html[data-bs-theme="dark"] .cell-widgets-bar,
+  html.theme-dark .cell-widgets-bar,
+  body.theme-dark .cell-widgets-bar,
+  .is-dashboard-mode .cell-widgets-bar {
+    background: #111827;
+    border-color: #1f2937;
+    border-left-color: #8b5cf6;
+  }
+  html[data-bs-theme="dark"] .widgets-bar-title,
+  html.theme-dark .widgets-bar-title,
+  body.theme-dark .widgets-bar-title,
+  .is-dashboard-mode .widgets-bar-title,
+  html[data-bs-theme="dark"] .widgets-autorun-toggle,
+  html.theme-dark .widgets-autorun-toggle,
+  body.theme-dark .widgets-autorun-toggle,
+  .is-dashboard-mode .widgets-autorun-toggle {
+    color: #cbd5e1;
+  }
+  html[data-bs-theme="dark"] .widget-label,
+  html.theme-dark .widget-label,
+  body.theme-dark .widget-label,
+  .is-dashboard-mode .widget-label,
+  html[data-bs-theme="dark"] .w-check-label,
+  html.theme-dark .w-check-label,
+  body.theme-dark .w-check-label,
+  .is-dashboard-mode .w-check-label {
+    color: #e2e8f0;
+  }
+  html[data-bs-theme="dark"] .widget-val-pill,
+  html.theme-dark .widget-val-pill,
+  body.theme-dark .widget-val-pill,
+  .is-dashboard-mode .widget-val-pill {
+    background: rgba(139, 92, 246, 0.25);
+    color: #c4b5fd;
+  }
+  html[data-bs-theme="dark"] .widgets-reset-btn,
+  html.theme-dark .widgets-reset-btn,
+  body.theme-dark .widgets-reset-btn,
+  .is-dashboard-mode .widgets-reset-btn,
+  html[data-bs-theme="dark"] .w-select,
+  html.theme-dark .w-select,
+  body.theme-dark .w-select,
+  .is-dashboard-mode .w-select,
+  html[data-bs-theme="dark"] .w-text-input,
+  html.theme-dark .w-text-input,
+  body.theme-dark .w-text-input,
+  .is-dashboard-mode .w-text-input {
+    background: #1e293b;
+    border-color: #334155;
+    color: #f1f5f9;
   }
 
 </style>

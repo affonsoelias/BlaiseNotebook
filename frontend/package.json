@@ -1,17 +1,12 @@
 {
-  "name" : "BlaiseNotebook",
-  "version" : "4.4.0",
-  "description" : "BlaiseVue Enterprise Universal Showcase Application",
-  "private" : true,
-  "scripts" : {
-    "build" : "bv run build",
-    "dev" : "bv run dev"
+  "name": "BlaiseNotebook",
+  "version": "1.0.0",
+  "description": "BlaiseNotebook - Interactive Scientific Computing Frontend",
+  "private": true,
+  "scripts": {
+    "build": "bv run build",
+    "dev": "bv run dev"
   },
-  "devDependencies" : {
-    "@capacitor/android" : "^8.5.3",
-    "@capacitor/cli" : "^8.5.3",
-    "@capacitor/core" : "^8.5.3"
-  },
-  "license" : "Modified-LGPL-2.1",
-  "author" : "BlaiseVue Core Team"
+  "license": "Modified-LGPL-2.1",
+  "author": "BlaiseNotebook Team"
 }

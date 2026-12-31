@@ -62,8 +62,16 @@
                 >✕</button>
               </div>
 
-              <!-- CSV EXPORT BUTTONS -->
+              <!-- CSV EXPORT & PROFILER BUTTONS -->
               <div class="dg-export-group">
+                <button
+                  class="dg-btn-action dg-btn-profile"
+                  :class="(out._grid && out._grid.showProfile) ? 'is-active' : ''"
+                  title="Toggle Automatic Data Profiler (column types, nulls, stats & distributions)"
+                  @click="toggleProfile(out)"
+                >
+                  📈 Profile
+                </button>
                 <button
                   class="dg-btn-action"
                   title="Copy table data as CSV"
@@ -78,6 +86,73 @@
                 >
                   💾 Download CSV
                 </button>
+                <button
+                  class="dg-btn-action dg-btn-pdf"
+                  title="Export native Vector PDF via BlaiseReports"
+                  @click="exportTablePDF(out)"
+                >
+                  📄 PDF
+                </button>
+                <button
+                  class="dg-btn-action dg-btn-excel"
+                  title="Export Excel (.xlsx) via BlaiseReports"
+                  @click="exportTableExcel(out)"
+                >
+                  📊 Excel
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- AUTOMATIC DATA PROFILER PANEL -->
+          <div b-if="out._grid && out._grid.showProfile" class="dg-profiler-panel">
+            <div class="dg-profiler-summary">
+              <span class="dg-prof-title">📈 Data Profile</span>
+              <span class="dg-prof-chip">{{ getProfileSummary(out).rows }} rows</span>
+              <span class="dg-prof-chip">{{ getProfileSummary(out).cols }} cols</span>
+              <span class="dg-prof-chip" :class="getProfileSummary(out).missing > 0 ? 'chip-warn' : 'chip-ok'">
+                Missing: {{ getProfileSummary(out).missing }} ({{ getProfileSummary(out).completeness }}% complete)
+              </span>
+            </div>
+            <div class="dg-profiler-grid">
+              <div b-for="colProf in getTableProfile(out)" :key="colProf.name" class="dg-prof-card">
+                <div class="dg-prof-card-head">
+                  <span class="dg-prof-col-name" :title="colProf.name">{{ colProf.name }}</span>
+                  <span class="dg-prof-type-badge" :class="colProf.typeClass">{{ colProf.inferredType }}</span>
+                </div>
+                <div class="dg-prof-quality">
+                  <span>Unique: <strong>{{ colProf.unique }}</strong></span>
+                  <span :class="colProf.missing > 0 ? 'prof-miss-warn' : ''">Missing: <strong>{{ colProf.missing }}</strong> ({{ colProf.missingPct }}%)</span>
+                </div>
+                <div b-if="colProf.isNumeric" class="dg-prof-num-body">
+                  <div class="dg-prof-stats-row">
+                    <div><span class="ps-lbl">Min</span><span class="ps-val">{{ colProf.minStr }}</span></div>
+                    <div><span class="ps-lbl">Mean</span><span class="ps-val">{{ colProf.meanStr }}</span></div>
+                    <div><span class="ps-lbl">Median</span><span class="ps-val">{{ colProf.medianStr }}</span></div>
+                    <div><span class="ps-lbl">Max</span><span class="ps-val">{{ colProf.maxStr }}</span></div>
+                    <div><span class="ps-lbl">Std</span><span class="ps-val">{{ colProf.stdStr }}</span></div>
+                  </div>
+                  <div class="dg-prof-hist">
+                    <div
+                      b-for="bin in colProf.bins"
+                      class="dg-prof-bar-wrap"
+                      :title="bin.label"
+                    >
+                      <div class="dg-prof-bar" :style="'height:' + bin.pct + '%'"></div>
+                    </div>
+                  </div>
+                </div>
+                <div b-if="!colProf.isNumeric" class="dg-prof-cat-body">
+                  <div b-for="tv in colProf.topValues" class="dg-prof-top-row">
+                    <div class="dg-prof-top-meta">
+                      <span class="dg-prof-top-label" :title="tv.label">{{ tv.label }}</span>
+                      <span class="dg-prof-top-count">{{ tv.count }} ({{ tv.pct }}%)</span>
+                    </div>
+                    <div class="dg-prof-top-track">
+                      <div class="dg-prof-top-fill" :style="'width:' + tv.pct + '%'"></div>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -193,12 +268,40 @@
           </div>
         </div>
 
+        <!-- 5. 3D WEBGL PLOT (CO-OFFICIAL bvnb-plotly3d ECOSYSTEM PACKAGE) -->
+        <div b-if="out.type === 'plotly3d'" class="bv-out-plotly-card">
+          <div class="chart-card-header">
+            <div class="chart-card-info">
+              <span class="chart-icon">🧊</span>
+              <strong class="chart-title">{{ out.title || '3D WebGL Visualization' }}</strong>
+            </div>
+            <span class="chart-type-badge badge-3d">3D WebGL</span>
+          </div>
+          <div :id="getVizId('plotly', $index)" class="viz-3d-container">
+            <div class="viz-loading-hint">Loading Plotly 3D renderer...</div>
+          </div>
+        </div>
+
+        <!-- 6. GEOSPATIAL MAP (CO-OFFICIAL bvnb-geo ECOSYSTEM PACKAGE) -->
+        <div b-if="out.type === 'geomap'" class="bv-out-geo-card">
+          <div class="chart-card-header">
+            <div class="chart-card-info">
+              <span class="chart-icon">🗺️</span>
+              <strong class="chart-title">{{ out.title || 'Geospatial Map' }}</strong>
+            </div>
+            <span class="chart-type-badge badge-geo">{{ out.mode || 'points' }}</span>
+          </div>
+          <div :id="getVizId('geo', $index)" class="viz-geo-container">
+            <div class="viz-loading-hint">Loading geospatial map renderer...</div>
+          </div>
+        </div>
+
       </div>
     </div>
   </div>
 </template>
 
-<script>
+<script uses="BlaiseReports">
   {
     BvOutput.bv - Cell Execution Output Area (Stdout, DataGrid Pro & Plots)
     Part of BlaiseNotebook Suite (Modified LGPL v2.1 with Linking Exception)
@@ -487,6 +590,240 @@
       end;
     end;
 
+    procedure toggleProfile(item: JSValue);
+    begin
+      asm
+        const out = item;
+        if (!out) return;
+        if (!out._grid) {
+          out._grid = { search: '', sortCol: '', sortAsc: true, page: 1, pageSize: 10, showProfile: false };
+        }
+        out._grid.showProfile = !out._grid.showProfile;
+        this.gridVer = (this.gridVer || 0) + 1;
+        if (typeof this.$forceUpdate === 'function') this.$forceUpdate();
+      end;
+    end;
+
+    procedure getTableProfile(item: JSValue);
+    begin
+      asm
+        const out = item;
+        const _ver = this.gridVer;
+        if (!out) return [];
+        const cols = out.columns || [];
+        const rows = out.rows || [];
+        const cacheKey = rows.length + ':' + cols.length;
+        if (out._profileCache && out._profileCache.key === cacheKey) {
+          return out._profileCache.columns;
+        }
+
+        function fmtNum(v) {
+          if (v === null || v === undefined || !isFinite(v)) return '-';
+          const abs = Math.abs(v);
+          if (abs === 0) return '0';
+          if (abs >= 100000 || abs < 0.001) return v.toExponential(2);
+          if (Math.floor(v) === v) return String(v);
+          return v.toFixed(2);
+        }
+
+        function readCell(row, col, ci) {
+          if (row === null || row === undefined) return null;
+          if (Array.isArray(row)) {
+            return (ci >= 0 && ci < row.length) ? row[ci] : null;
+          }
+          if (typeof row === 'object') {
+            if (row[col] !== undefined) return row[col];
+            const keys = Object.keys(row);
+            return (ci >= 0 && keys[ci] !== undefined) ? row[keys[ci]] : null;
+          }
+          return row;
+        }
+
+        let totalMissing = 0;
+        const colProfiles = [];
+        const nRows = rows.length;
+
+        for (let ci = 0; ci < cols.length; ci++) {
+          const colName = String(cols[ci]);
+          let missing = 0;
+          let numCount = 0;
+          let boolCount = 0;
+          let textCount = 0;
+          const nums = [];
+          const freq = Object.create(null);
+
+          for (let ri = 0; ri < nRows; ri++) {
+            const raw = readCell(rows[ri], cols[ci], ci);
+            if (raw === null || raw === undefined || raw === '' || (typeof raw === 'number' && isNaN(raw))) {
+              missing++;
+              continue;
+            }
+            const strVal = String(raw).trim();
+            if (strVal === '' || strVal.toLowerCase() === 'null' || strVal.toLowerCase() === 'nan' || strVal.toLowerCase() === 'none') {
+              missing++;
+              continue;
+            }
+            freq[strVal] = (freq[strVal] || 0) + 1;
+
+            if (typeof raw === 'boolean' || strVal.toLowerCase() === 'true' || strVal.toLowerCase() === 'false') {
+              boolCount++;
+            } else {
+              const nv = Number(raw);
+              if (isFinite(nv) && strVal !== '') {
+                numCount++;
+                nums.push(nv);
+              } else {
+                textCount++;
+              }
+            }
+          }
+
+          totalMissing += missing;
+          const nonNull = nRows - missing;
+          const uniqueKeys = Object.keys(freq);
+          const uniqueCount = uniqueKeys.length;
+          const missingPct = nRows > 0 ? Math.round((missing / nRows) * 1000) / 10 : 0;
+
+          let inferredType = 'Empty';
+          let typeClass = 'prof-type-empty';
+          let isNumeric = false;
+          if (nonNull === 0) {
+            inferredType = 'Empty';
+            typeClass = 'prof-type-empty';
+          } else if (numCount > 0 && textCount === 0 && boolCount === 0) {
+            inferredType = 'Numeric';
+            typeClass = 'prof-type-numeric';
+            isNumeric = true;
+          } else if (boolCount > 0 && numCount === 0 && textCount === 0) {
+            inferredType = 'Boolean';
+            typeClass = 'prof-type-bool';
+          } else if (textCount > 0 && numCount === 0 && boolCount === 0) {
+            inferredType = 'Text';
+            typeClass = 'prof-type-text';
+          } else {
+            inferredType = 'Mixed';
+            typeClass = 'prof-type-mixed';
+            if (numCount >= textCount && numCount >= boolCount) isNumeric = true;
+          }
+
+          const prof = {
+            name: colName,
+            inferredType: inferredType,
+            typeClass: typeClass,
+            isNumeric: isNumeric,
+            missing: missing,
+            missingPct: missingPct,
+            unique: uniqueCount,
+            minStr: '-',
+            meanStr: '-',
+            medianStr: '-',
+            maxStr: '-',
+            stdStr: '-',
+            bins: [],
+            topValues: []
+          };
+
+          if (isNumeric && nums.length > 0) {
+            const sorted = nums.slice().sort(function(a, b) { return a - b; });
+            const cnt = sorted.length;
+            const minV = sorted[0];
+            const maxV = sorted[cnt - 1];
+            let sum = 0;
+            for (let k = 0; k < cnt; k++) sum += sorted[k];
+            const meanV = sum / cnt;
+            const mid = Math.floor(cnt / 2);
+            const medV = (cnt % 2 === 0) ? ((sorted[mid - 1] + sorted[mid]) / 2) : sorted[mid];
+            let sqDiff = 0;
+            for (let k = 0; k < cnt; k++) {
+              const d = sorted[k] - meanV;
+              sqDiff += d * d;
+            }
+            const stdV = cnt > 1 ? Math.sqrt(sqDiff / (cnt - 1)) : 0;
+
+            prof.minStr = fmtNum(minV);
+            prof.meanStr = fmtNum(meanV);
+            prof.medianStr = fmtNum(medV);
+            prof.maxStr = fmtNum(maxV);
+            prof.stdStr = fmtNum(stdV);
+
+            const nBins = 8;
+            const counts = [0, 0, 0, 0, 0, 0, 0, 0];
+            const span = maxV - minV;
+            if (span === 0) {
+              counts[0] = cnt;
+            } else {
+              for (let k = 0; k < cnt; k++) {
+                let bi = Math.floor(((sorted[k] - minV) / span) * nBins);
+                if (bi >= nBins) bi = nBins - 1;
+                if (bi < 0) bi = 0;
+                counts[bi]++;
+              }
+            }
+            let maxBin = 1;
+            for (let b = 0; b < nBins; b++) {
+              if (counts[b] > maxBin) maxBin = counts[b];
+            }
+            const bins = [];
+            for (let b = 0; b < nBins; b++) {
+              const lo = span === 0 ? minV : (minV + (span * b) / nBins);
+              const hi = span === 0 ? maxV : (minV + (span * (b + 1)) / nBins);
+              const pct = counts[b] > 0 ? Math.max(8, Math.round((counts[b] / maxBin) * 100)) : 2;
+              bins.push({
+                pct: pct,
+                count: counts[b],
+                label: '[' + fmtNum(lo) + ' .. ' + fmtNum(hi) + ']: ' + counts[b] + ' rows'
+              });
+            }
+            prof.bins = bins;
+          } else {
+            const ranked = uniqueKeys.map(function(k) {
+              return { label: k, count: freq[k] };
+            }).sort(function(a, b) {
+              return b.count - a.count;
+            }).slice(0, 4);
+            const denom = nonNull > 0 ? nonNull : 1;
+            prof.topValues = ranked.map(function(r) {
+              return {
+                label: r.label,
+                count: r.count,
+                pct: Math.round((r.count / denom) * 100)
+              };
+            });
+          }
+
+          colProfiles.push(prof);
+        }
+
+        const totalCells = nRows * cols.length;
+        const completeness = totalCells > 0 ? Math.round(((totalCells - totalMissing) / totalCells) * 1000) / 10 : 100;
+        out._profileCache = {
+          key: cacheKey,
+          summary: {
+            rows: nRows,
+            cols: cols.length,
+            missing: totalMissing,
+            completeness: completeness
+          },
+          columns: colProfiles
+        };
+        return colProfiles;
+      end;
+    end;
+
+    procedure getProfileSummary(item: JSValue);
+    begin
+      asm
+        const out = item;
+        const _ver = this.gridVer;
+        if (!out) return { rows: 0, cols: 0, missing: 0, completeness: 100 };
+        this.getTableProfile(out);
+        if (out._profileCache && out._profileCache.summary) {
+          return out._profileCache.summary;
+        }
+        return { rows: 0, cols: 0, missing: 0, completeness: 100 };
+      end;
+    end;
+
     procedure copyCSV(item: JSValue);
     begin
       asm
@@ -568,10 +905,330 @@
       end;
     end;
 
+    function buildTableReport(item: JSValue): JSValue;
+    var
+      rep, recs, colMeta: JSValue;
+      titleStr, subtitleStr, layoutStr, colKey, colCap, colAlign: string;
+      rowCount, colCount, i, colWidth: Integer;
+    begin
+      Result := nil;
+      if item = nil then Exit;
+      asm
+        const out = item;
+        const cols = out.columns || [];
+        const rows = out.rows || [];
+        if (cols.length === 0) return null;
+
+        recs = [];
+        for (let ri = 0; ri < rows.length; ri++) {
+          const row = rows[ri];
+          const obj = {};
+          for (let ci = 0; ci < cols.length; ci++) {
+            let val = '';
+            if (Array.isArray(row)) {
+              val = (ci < row.length && row[ci] !== null && row[ci] !== undefined) ? row[ci] : '';
+            } else if (typeof row === 'object' && row !== null) {
+              if (row[cols[ci]] !== undefined && row[cols[ci]] !== null) {
+                val = row[cols[ci]];
+              } else {
+                const keys = Object.keys(row);
+                val = (ci < keys.length && row[keys[ci]] !== null && row[keys[ci]] !== undefined) ? row[keys[ci]] : '';
+              }
+            }
+            obj['c' + ci] = val;
+          }
+          recs.push(obj);
+        }
+
+        colMeta = [];
+        for (let ci = 0; ci < cols.length; ci++) {
+          const cap = String(cols[ci]);
+          let numHits = 0;
+          let seen = 0;
+          for (let ri = 0; ri < Math.min(rows.length, 50); ri++) {
+            const v = recs[ri]['c' + ci];
+            if (v === '' || v === null || v === undefined) continue;
+            seen++;
+            const nv = Number(v);
+            if (isFinite(nv) && String(v).trim() !== '') numHits++;
+          }
+          const isNum = (seen > 0 && numHits === seen);
+          colMeta.push({
+            key: 'c' + ci,
+            caption: cap,
+            align: isNum ? 'right' : 'left',
+            width: Math.max(85, Math.min(220, cap.length * 10 + 40))
+          });
+        }
+
+        titleStr = String(out.title || 'Data Table');
+        rowCount = rows.length;
+        colCount = cols.length;
+        subtitleStr = 'DataGrid Pro Export (' + rowCount + ' rows)';
+        layoutStr = (colCount > 5) ? 'a4-landscape' : 'a4';
+      end;
+
+      rep := NewReport(recs);
+      ReportSetTitle(rep, titleStr, subtitleStr);
+      ReportSetCompany(rep, 'BlaiseNotebook', 'BN');
+      ReportSetHeader(rep, 'BlaiseNotebook Scientific Environment', 'Generated by BlaiseNotebook + BlaiseReports Vector Engine');
+      ReportSetPageLayout(rep, layoutStr);
+
+      for i := 0 to colCount - 1 do
+      begin
+        asm
+          colKey = colMeta[i].key;
+          colCap = colMeta[i].caption;
+          colAlign = colMeta[i].align;
+          colWidth = colMeta[i].width;
+        end;
+        ReportAddColumn(rep, colKey, colCap, colWidth, colAlign, '');
+      end;
+
+      Result := rep;
+    end;
+
+    procedure exportTablePDF(item: JSValue);
+    var
+      rep: JSValue;
+      fileName: string;
+    begin
+      asm
+        rep = this.buildTableReport(item);
+        const safeTitle = String((item && item.title) || 'table_report').replace(/[^a-zA-Z0-9_\-]/g, '_');
+        fileName = safeTitle + '.pdf';
+      end;
+      if rep = nil then Exit;
+      ReportExportPDF(rep, fileName);
+    end;
+
+    procedure exportTableExcel(item: JSValue);
+    var
+      rep: JSValue;
+      fileName: string;
+    begin
+      asm
+        rep = this.buildTableReport(item);
+        const safeTitle = String((item && item.title) || 'table_report').replace(/[^a-zA-Z0-9_\-]/g, '_');
+        fileName = safeTitle + '.xlsx';
+      end;
+      if rep = nil then Exit;
+      ReportExportExcel(rep, fileName);
+    end;
+
     procedure clearOutputs;
     begin
       asm
         if (this.$emit) this.$emit('clear');
+      end;
+    end;
+
+    procedure getVizId(prefix: string; idx: integer);
+    begin
+      asm
+        if (!this._vizUid) {
+          this._vizUid = Math.random().toString(36).substring(2, 9);
+        }
+        return 'bv_viz_' + prefix + '_' + this._vizUid + '_' + idx;
+      end;
+    end;
+
+    procedure loadScriptOnce(url: string; fallbackUrl: string; cb: JSValue);
+    begin
+      asm
+        if (!window._bvLoadedScripts) window._bvLoadedScripts = {};
+        if (window._bvLoadedScripts[url] === 'loaded') {
+          if (cb) cb(true);
+          return;
+        }
+        const s = document.createElement('script');
+        s.src = url;
+        s.async = true;
+        s.onload = function() {
+          window._bvLoadedScripts[url] = 'loaded';
+          if (cb) cb(true);
+        };
+        s.onerror = function() {
+          if (fallbackUrl && fallbackUrl !== url) {
+            const sf = document.createElement('script');
+            sf.src = fallbackUrl;
+            sf.async = true;
+            sf.onload = function() {
+              window._bvLoadedScripts[url] = 'loaded';
+              if (cb) cb(true);
+            };
+            sf.onerror = function() { if (cb) cb(false); };
+            document.head.appendChild(sf);
+          } else {
+            if (cb) cb(false);
+          }
+        };
+        document.head.appendChild(s);
+      end;
+    end;
+
+    procedure loadCssOnce(url: string; fallbackUrl: string);
+    begin
+      asm
+        if (!window._bvLoadedCss) window._bvLoadedCss = {};
+        if (window._bvLoadedCss[url]) return;
+        window._bvLoadedCss[url] = true;
+        const l = document.createElement('link');
+        l.rel = 'stylesheet';
+        l.href = url;
+        l.onerror = function() {
+          if (fallbackUrl && fallbackUrl !== url) {
+            const lf = document.createElement('link');
+            lf.rel = 'stylesheet';
+            lf.href = fallbackUrl;
+            document.head.appendChild(lf);
+          }
+        };
+        document.head.appendChild(l);
+      end;
+    end;
+
+    procedure renderRichOutputs;
+    begin
+      asm
+        const outs = this.outputs || [];
+        const self = this;
+        for (let i = 0; i < outs.length; i++) {
+          const out = outs[i];
+          if (!out) continue;
+
+          if (out.type === 'plotly3d') {
+            const elId = self.getVizId('plotly', i);
+            const el = document.getElementById(elId);
+            if (!el) continue;
+            const sig = JSON.stringify({ d: out.data, l: out.layout });
+            if (el._renderedSig === sig) continue;
+            el._renderedSig = sig;
+            const doPlot = function(ok) {
+              if (!ok || !window.Plotly) {
+                el.innerHTML = '<div class="viz-loading-hint">Plotly 3D library unavailable offline. Install <code>plotly.min.js</code> into <code>packages/bvnb-plotly3d/assets/</code>.</div>';
+                return;
+              }
+              const layout = Object.assign({
+                paper_bgcolor: '#0d1117',
+                plot_bgcolor: '#0d1117',
+                font: { color: '#e6edf3' },
+                margin: { l: 0, r: 0, b: 0, t: 10 },
+                scene: {
+                  bgcolor: '#0d1117',
+                  xaxis: { gridcolor: '#30363d', color: '#94a3b8' },
+                  yaxis: { gridcolor: '#30363d', color: '#94a3b8' },
+                  zaxis: { gridcolor: '#30363d', color: '#94a3b8' }
+                }
+              }, out.layout || {});
+              el.innerHTML = '';
+              try {
+                window.Plotly.react(el, out.data || [], layout, { responsive: true });
+              } catch (e) {
+                el.innerHTML = '<div class="viz-loading-hint">3D Render Error: ' + String(e.message || e) + '</div>';
+              }
+            };
+            if (window.Plotly) {
+              doPlot(true);
+            } else {
+              self.loadScriptOnce('/pkg-assets/bvnb-plotly3d/plotly.min.js', 'https://cdn.plot.ly/plotly-2.35.2.min.js', doPlot);
+            }
+          }
+          else if (out.type === 'geomap') {
+            const elId = self.getVizId('geo', i);
+            const el = document.getElementById(elId);
+            if (!el) continue;
+            const sig = JSON.stringify({ m: out.mode, p: out.points });
+            if (el._renderedSig === sig) continue;
+            el._renderedSig = sig;
+            const doMap = function(ok) {
+              if (!ok || !window.L) {
+                el.innerHTML = '<div class="viz-loading-hint">Leaflet map library unavailable offline. Install <code>leaflet.js</code> &amp; <code>leaflet.css</code> into <code>packages/bvnb-geo/assets/</code>.</div>';
+                return;
+              }
+              const pts = out.points || [];
+              const mode = String(out.mode || 'points').toLowerCase();
+              const palette = ['#8b5cf6', '#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#06b6d4', '#ec4899'];
+              if (el._bvMap) {
+                try { el._bvMap.remove(); } catch (e) {}
+                el._bvMap = null;
+              }
+              el.innerHTML = '';
+              const map = window.L.map(el).setView([0, 0], 2);
+              el._bvMap = map;
+              window.L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+                attribution: '&copy; OpenStreetMap &copy; CARTO',
+                maxZoom: 18
+              }).addTo(map);
+              const bounds = [];
+              for (let pi = 0; pi < pts.length; pi++) {
+                const pt = pts[pi];
+                if (!pt || pt.lat === undefined || pt.lon === undefined) continue;
+                const lat = Number(pt.lat);
+                const lon = Number(pt.lon);
+                bounds.push([lat, lon]);
+                const lbl = pt.label || ('Point ' + (pi + 1));
+                if (mode === 'heatmap') {
+                  const w = Number(pt.weight || 1);
+                  const rad = Math.max(12000, Math.min(250000, w * 90000));
+                  window.L.circle([lat, lon], {
+                    radius: rad,
+                    color: '#f97316',
+                    fillColor: '#ef4444',
+                    fillOpacity: 0.35,
+                    weight: 1
+                  }).bindPopup(String(lbl) + ' (w=' + w + ')').addTo(map);
+                } else if (mode === 'clusters') {
+                  const cl = Math.abs(Number(pt.cluster || 0));
+                  const col = palette[cl % palette.length];
+                  window.L.circleMarker([lat, lon], {
+                    radius: 8,
+                    color: '#ffffff',
+                    weight: 1.5,
+                    fillColor: col,
+                    fillOpacity: 0.9
+                  }).bindPopup(String(lbl) + ' [Cluster ' + cl + ']').addTo(map);
+                } else {
+                  window.L.circleMarker([lat, lon], {
+                    radius: 7,
+                    color: '#38bdf8',
+                    weight: 2,
+                    fillColor: '#8b5cf6',
+                    fillOpacity: 0.85
+                  }).bindPopup(String(lbl)).addTo(map);
+                }
+              }
+              if (bounds.length === 1) {
+                map.setView(bounds[0], 10);
+              } else if (bounds.length > 1) {
+                map.fitBounds(bounds, { padding: [24, 24] });
+              }
+              setTimeout(function() { try { map.invalidateSize(); } catch (e) {} }, 120);
+            };
+            if (window.L) {
+              doMap(true);
+            } else {
+              self.loadCssOnce('/pkg-assets/bvnb-geo/leaflet.css', 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css');
+              self.loadScriptOnce('/pkg-assets/bvnb-geo/leaflet.js', 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js', doMap);
+            }
+          }
+        }
+      end;
+    end;
+
+  mounted:
+    begin
+      asm
+        const self = this;
+        requestAnimationFrame(function() { self.renderRichOutputs(); });
+      end;
+    end;
+
+  updated:
+    begin
+      asm
+        const self = this;
+        requestAnimationFrame(function() { self.renderRichOutputs(); });
       end;
     end;
 </script>
@@ -1069,5 +1726,247 @@
     min-height: 380px;
     background: #0d1117;
     overflow: visible;
+  }
+
+  /* AUTOMATIC DATA PROFILER PANEL */
+  .dg-btn-profile.is-active {
+    background: rgba(139, 92, 246, 0.22);
+    border-color: #8b5cf6;
+    color: #c4b5fd;
+  }
+
+  .dg-profiler-panel {
+    background: #0d1117;
+    border-bottom: 1px solid #30363d;
+    padding: 12px 14px 14px 14px;
+  }
+
+  .dg-profiler-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .dg-prof-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: #e6edf3;
+    margin-right: 4px;
+  }
+
+  .dg-prof-chip {
+    font-size: 11px;
+    background: #161b22;
+    border: 1px solid #30363d;
+    color: #c9d1d9;
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+
+  .dg-prof-chip.chip-ok {
+    border-color: rgba(16, 185, 129, 0.45);
+    color: #34d399;
+  }
+
+  .dg-prof-chip.chip-warn {
+    border-color: rgba(245, 158, 11, 0.5);
+    color: #fbbf24;
+  }
+
+  .dg-profiler-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 10px;
+  }
+
+  .dg-prof-card {
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .dg-prof-card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .dg-prof-col-name {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #e6edf3;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dg-prof-type-badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    flex-shrink: 0;
+  }
+
+  .prof-type-numeric { background: rgba(59, 130, 246, 0.2); color: #60a5fa; }
+  .prof-type-text    { background: rgba(139, 92, 246, 0.2); color: #c4b5fd; }
+  .prof-type-bool    { background: rgba(16, 185, 129, 0.2); color: #34d399; }
+  .prof-type-mixed   { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
+  .prof-type-empty   { background: rgba(148, 163, 184, 0.2); color: #94a3b8; }
+
+  .dg-prof-quality {
+    display: flex;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: #8b949e;
+  }
+
+  .dg-prof-quality strong { color: #c9d1d9; }
+  .prof-miss-warn strong { color: #fbbf24; }
+
+  .dg-prof-stats-row {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 4px;
+    text-align: center;
+    background: #0d1117;
+    border: 1px solid #21262d;
+    border-radius: 4px;
+    padding: 5px 2px;
+  }
+
+  .dg-prof-stats-row .ps-lbl {
+    display: block;
+    font-size: 9px;
+    color: #8b949e;
+    text-transform: uppercase;
+  }
+
+  .dg-prof-stats-row .ps-val {
+    display: block;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #e6edf3;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dg-prof-hist {
+    display: flex;
+    align-items: flex-end;
+    gap: 3px;
+    height: 36px;
+    padding-top: 4px;
+  }
+
+  .dg-prof-bar-wrap {
+    flex: 1;
+    height: 100%;
+    display: flex;
+    align-items: flex-end;
+    cursor: help;
+  }
+
+  .dg-prof-bar {
+    width: 100%;
+    background: linear-gradient(180deg, #8b5cf6 0%, #3b82f6 100%);
+    border-radius: 2px 2px 0 0;
+    min-height: 2px;
+  }
+
+  .dg-prof-cat-body {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .dg-prof-top-row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .dg-prof-top-meta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: #c9d1d9;
+    gap: 6px;
+  }
+
+  .dg-prof-top-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dg-prof-top-count {
+    color: #8b949e;
+    flex-shrink: 0;
+  }
+
+  .dg-prof-top-track {
+    height: 4px;
+    background: #21262d;
+    border-radius: 2px;
+    overflow: hidden;
+  }
+
+  .dg-prof-top-fill {
+    height: 100%;
+    background: #10b981;
+    border-radius: 2px;
+  }
+
+  /* 3D WEBGL & GEOSPATIAL MAP CARDS (M7.2 — Co-Official Ecosystem Hooks) */
+  .bv-out-plotly-card,
+  .bv-out-geo-card {
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 8px;
+    overflow: hidden;
+  }
+
+  .badge-3d {
+    background: rgba(139, 92, 246, 0.2);
+    color: #c4b5fd;
+  }
+
+  .badge-geo {
+    background: rgba(16, 185, 129, 0.2);
+    color: #34d399;
+  }
+
+  .viz-3d-container {
+    width: 100%;
+    min-height: 420px;
+    background: #0d1117;
+    position: relative;
+  }
+
+  .viz-geo-container {
+    width: 100%;
+    height: 400px;
+    background: #0d1117;
+    position: relative;
+    z-index: 1;
+  }
+
+  .viz-loading-hint {
+    padding: 28px 16px;
+    text-align: center;
+    font-size: 12.5px;
+    color: #8b949e;
   }
 </style>

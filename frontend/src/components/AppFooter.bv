@@ -1,0 +1,38 @@
+<template>
+  <footer class="footer-status desktop-only-footer">
+    📐 <strong>BlaiseNotebook v{{ appVersion }}</strong> | Object Pascal + Synopse mORMot 2 | License: <strong>Modified LGPL v2.1 (with Static Linking Exception)</strong> | Theme: <strong>{{ $theme.isDark ? 'DARK (DARKLY)' : 'LIGHT (FLATLY)' }}</strong>
+  </footer>
+</template>
+
+<script uses="uAppVersion">
+  {
+    AppFooter.bv - Persistent Status Bar Footer for BlaiseNotebook
+    Pure Object Pascal (Zero asm)
+  }
+
+  computed:
+    function appVersion: string;
+    begin
+      Result := APP_VERSION;
+    end;
+</script>
+
+<style>
+  @media (max-width: 768px) {
+    .desktop-only-footer { display: none; }
+  }
+  .footer-status {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    background: #0f172a;
+    color: #94a3b8;
+    font-size: 11px;
+    padding: 4px 12px;
+    text-align: right;
+    border-top: 1px solid #1e293b;
+    z-index: 100;
+  }
+  .footer-status strong { color: #10b981; }
+</style>

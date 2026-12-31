@@ -6,6 +6,7 @@ package-lock.json
 # BlaiseVue Transpiled & Built artifacts
 frontend/generated/
 frontend/dist/
+dist/
 *.temp_lib.zip
 temp_lib.zip
 
@@ -29,7 +30,14 @@ link*.res
 # Server build outputs
 server/bin/
 frontend/server/bin/
+frontend/server/lib/
+workspace/
+frontend/server/workspace/
+frontend/server/bin/workspace/
 bin/bvnb
+bin/bvnb_new*
+bin/bvnb.bak*
+bin/bvnb.old*
 frontend/.env
 
 # Lazarus IDE internal files
@@ -42,6 +50,10 @@ backup/
 Thumbs.db
 .vscode/
 .idea/
+
+# Python bytecode
+__pycache__/
+*.pyc
 
 # Scratch scripts
 scratch/
