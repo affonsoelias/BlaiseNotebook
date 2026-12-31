@@ -16,10 +16,7 @@
       TBVNotebookBridge.RegisterMenuHandler(this, 'toggleDrawer');
     end;
 
-  unmounted:
-    begin
-      TBVNotebookBridge.UnregisterMenuHandler(this);
-    end;
+  { Re-enable `unmounted:` calling UnregisterMenuHandler(this) once BlaiseVue >0.3.0 is released }
 
   methods:
     procedure toggleDrawer;
