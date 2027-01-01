@@ -1,8 +1,22 @@
-# 📐 BlaiseNotebook
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/blaisenotebook-logo-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/blaisenotebook-logo-light.png" />
+    <img src="docs/images/blaisenotebook-logo-dark.png" alt="BlaiseNotebook" width="460" />
+  </picture>
+</p>
 
-**BlaiseNotebook** is an interactive web-based computational notebook for **Object Pascal** (similar to Jupyter Notebook), designed for **Data Science**, **AI**, and **Scientific Computing**.
+<p align="center">
+  <strong>Interactive Computational Notebook for Object Pascal &amp; DelSafe</strong><br />
+  Data Science, AI, and Scientific Computing powered by BlaiseVue, Free Pascal, Synopse mORMot 2, and Python.
+</p>
 
-It combines a reactive **BlaiseVue** interface, a fast **Synopse mORMot 2** + **Free Pascal** backend, optional **DelSafe** language cells, and a persistent **Python** bridge (`numpy`, `pandas`, `scikit-learn`) on **Windows, Linux, and macOS**.
+<p align="center">
+  <a href="https://github.com/affonsoelias/BlaiseNotebook/releases/latest"><img src="https://img.shields.io/github/v/release/affonsoelias/BlaiseNotebook?color=10b981&label=release" alt="Latest Release" /></a>
+  <a href="https://github.com/affonsoelias/BlaiseNotebook/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/affonsoelias/BlaiseNotebook/ci.yml?branch=main&label=CI" alt="CI Status" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-LGPL--2.1%20%2F%20GPL--2.0-blue" alt="License" /></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-slate" alt="Platforms" />
+</p>
 
 <p align="center">
   <img src="docs/images/blaisenotebook_demo.gif" alt="BlaiseNotebook Interactive Demo" width="900" />
