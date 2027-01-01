@@ -109,55 +109,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $apiHeaders = @{ "User-Agent" = "BlaiseNotebook-CI"; "Accept" = "application/vnd.github.v3+json" }
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/affonsoelias/BlaiseVue/releases/latest" -Headers $apiHeaders
-          $asset = $rel.assets | Where-Object { ($_.name -match "windows") -and ($_.name -match "x86_64|x64|amd64") -and ($_.name -notmatch "\.(sha256|sig|asc)$") } | Select-Object -First 1
-          $sumAsset = $rel.assets | Where-Object { $_.name -eq "$($asset.name).sha256" -or $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
-          $tmpBv = Join-Path $env:RUNNER_TEMP "bv_install"
-          New-Item -ItemType Directory -Path $tmpBv -Force | Out-Null
-          $zipPath = Join-Path $tmpBv $asset.name
-          Write-Host "Downloading $($asset.name) ($($rel.tag_name))..."
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -Headers $apiHeaders
-          $computedHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($sumAsset) {
-            $rawSum = (Invoke-WebRequest -Uri $sumAsset.browser_download_url -Headers $apiHeaders).Content
-            $sumText = if ($rawSum -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($rawSum) } else { [string]$rawSum }
-            if ($sumText.ToLowerInvariant() -notmatch [regex]::Escape($computedHash)) {
-              throw "SHA-256 mismatch for $($asset.name)!"
-            }
-            Write-Host "[OK] SHA-256 verified: $computedHash"
-          }
-          $bvHome = Join-Path $env:USERPROFILE ".blaisevue"
-          $extDir = Join-Path $tmpBv "extracted"
-          Expand-Archive -Path $zipPath -DestinationPath $extDir -Force
-          $exeSrc = Get-ChildItem -Path $extDir -Recurse -Filter "bv.exe" | Select-Object -First 1
-          if (-not $exeSrc) { throw "bv.exe missing from archive" }
-          $srcRoot = Split-Path (Split-Path $exeSrc.FullName -Parent) -Parent
-          if (-not (Test-Path (Join-Path $srcRoot "core"))) { $srcRoot = $extDir }
-          New-Item -ItemType Directory -Path (Join-Path $bvHome "bin") -Force | Out-Null
-          Copy-Item -Path (Join-Path (Split-Path $exeSrc.FullName -Parent) "*") -Destination (Join-Path $bvHome "bin") -Recurse -Force
-          foreach ($d in @("core", "templates")) {
-            $p = Join-Path $srcRoot $d
-            if (Test-Path $p) { Copy-Item -Path $p -Destination (Join-Path $bvHome $d) -Recurse -Force }
-          }
-          $pkgCore = Join-Path $srcRoot "packages\core"
-          if (Test-Path $pkgCore) {
-            New-Item -ItemType Directory -Path (Join-Path $bvHome "packages") -Force | Out-Null
-            Copy-Item -Path $pkgCore -Destination (Join-Path $bvHome "packages\core") -Recurse -Force
-          }
-          foreach ($vs in @("zephyr", "pas2js")) {
-            $vp = Join-Path $srcRoot "vendor\$vs"
-            if (Test-Path $vp) {
-              New-Item -ItemType Directory -Path (Join-Path $bvHome "vendor") -Force | Out-Null
-              Copy-Item -Path $vp -Destination (Join-Path $bvHome "vendor\$vs") -Recurse -Force
-            }
-          }
-          $bvBin = Join-Path $bvHome "bin"
-          "$bvBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          irm https://raw.githubusercontent.com/affonsoelias/BlaiseVue/main/scripts/install.ps1 | iex
+          $bvBin = Join-Path $env:USERPROFILE ".blaisevue\bin"
+          if (Test-Path $bvBin) { "$bvBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
           git clone --depth 1 --branch 2.4-stable https://github.com/synopse/mORMot2.git "$env:RUNNER_TEMP\mormot2"
           New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\mormot2\static" -Force | Out-Null
           $mStatic = Join-Path $env:RUNNER_TEMP "mormot2static.tgz"
-          Invoke-WebRequest -Uri "https://github.com/synopse/mORMot2/releases/latest/download/mormot2static.tgz" -OutFile $mStatic -Headers $apiHeaders
+          Invoke-WebRequest -Uri "https://github.com/synopse/mORMot2/releases/latest/download/mormot2static.tgz" -OutFile $mStatic -UseBasicParsing
           tar -xzf $mStatic -C "$env:RUNNER_TEMP\mormot2\static"
           "MORMOT2_PATH=$env:RUNNER_TEMP\mormot2" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
@@ -165,10 +123,6 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           curl -fsSL https://raw.githubusercontent.com/affonsoelias/BlaiseVue/main/scripts/install.sh | bash
-          if [[ -d "$HOME/.blaisevue/vendor/pas2js/pas2js-darwin-aarch64-3.2.0" && ! -e "$HOME/.blaisevue/vendor/pas2js/pas2js-darwin-x86_64-3.2.0" ]]; then
-            ln -s "$HOME/.blaisevue/vendor/pas2js/pas2js-darwin-aarch64-3.2.0" "$HOME/.blaisevue/vendor/pas2js/pas2js-darwin-x86_64-3.2.0"
-          fi
-          chmod +x "$HOME/.blaisevue"/vendor/pas2js/pas2js-*/bin/* 2>/dev/null || true
           echo "$HOME/.blaisevue/bin" >> "$GITHUB_PATH"
           git clone --depth 1 --branch 2.4-stable https://github.com/synopse/mORMot2.git "$RUNNER_TEMP/mormot2"
           mkdir -p "$RUNNER_TEMP/mormot2/static"

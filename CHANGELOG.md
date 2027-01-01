@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Adopt BlaiseVue `v0.3.1`**: Re-enabled `unmounted:` lifecycle hook in `frontend/src/views/NotebookView.bv`, simplified `.github/workflows/release.yml` (removed Windows installer & macOS `pas2js` symlink workarounds while keeping `mORMot2` pinned to `2.4-stable` + `mormot2static.tgz`), and added `-UseBasicParsing` to `Invoke-WebRequest` calls in `scripts/install.ps1` for Windows PowerShell 5.1 compatibility.
+
 ## [1.0.0] - 2026-12-31
 
 ### Added

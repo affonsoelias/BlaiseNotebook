@@ -73,12 +73,12 @@ try {
     $pkgPath = Join-Path $tmpDir $asset.name
     $extDir = Join-Path $tmpDir "extracted"
     Write-Host "[1/4] Downloading $($asset.name) ($($release.tag_name))..."
-    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $pkgPath -Headers $apiHeaders
+    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $pkgPath -Headers $apiHeaders -UseBasicParsing
 
     Write-Host "[2/4] Verifying SHA-256 integrity..."
     $computedHash = (Get-FileHash -Path $pkgPath -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($sumAsset) {
-        $rawContent = (Invoke-WebRequest -Uri $sumAsset.browser_download_url -Headers $apiHeaders).Content
+        $rawContent = (Invoke-WebRequest -Uri $sumAsset.browser_download_url -Headers $apiHeaders -UseBasicParsing).Content
         $sumText = if ($rawContent -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($rawContent) } else { [string]$rawContent }
         if ($sumText.ToLowerInvariant() -notmatch [regex]::Escape($computedHash)) {
             throw "SHA-256 verification failed for $($asset.name)!"
